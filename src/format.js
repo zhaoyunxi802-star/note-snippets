@@ -1,0 +1,390 @@
+const aliasLine = /^%%\s*别名[：:]\s*(.*?)\s*%%$/u;
+const headingAliasLine = /^%%\s*标题(?:别名|别称)[：:]\s*(.+?)\s*%%$/u;
+const followingAlias = /^-\s+(?:别名|别称|Alias)[：:]\s*(.+?)\s*$/iu;
+const followingHeadingAlias =
+  /^-\s+(?:分组别名|标题别名|标题别称|Heading aliases)[：:]\s*(.+?)\s*$/iu;
+const dictionaryHeader = "| 素材别名 | 插入内容 |";
+const headingLine = /^(#{1,6})[ \t]+(.+?)\s*$/;
+const dictionaryMarker = "%% 别称表 %%";
+const fenceLine = /^\s*(`{3,}|~{3,})/;
+// Easy Typing can insert a space between Chinese and Latin text during IME input.
+const searchKey = (text) =>
+  text
+    .toLowerCase()
+    .replace(
+      /(?<=\p{Script=Han}) +(?=[a-z0-9])|(?<=[a-z0-9]) +(?=\p{Script=Han})/gu,
+      "",
+    );
+const sameName = (a, b) => searchKey(a) === searchKey(b);
+const scopeKey = (path) => JSON.stringify(path.map(searchKey));
+
+function tableCells(line) {
+  return line
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split(/(?<!\\)\|/)
+    .map((s) => s.trim().replace(/\\\|/g, "|"));
+}
+
+function startsTable(lines, i) {
+  const header = lines[i],
+    divider = lines[i + 1];
+  if (!header?.includes("|") || !divider?.includes("|")) return false;
+  const cells = tableCells(divider);
+  return (
+    cells.every((cell) => /^:?-+:?$/.test(cell)) &&
+    cells.length === tableCells(header).length
+  );
+}
+
+function indexNote(text, sourceTag = "") {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const entries = [],
+    headings = [],
+    stack = [],
+    tables = [];
+  let pending = "",
+    i = 0;
+  if (lines[0] === "---") {
+    const end = lines.findIndex(
+      (line, n) => n > 0 && /^(---|\.\.\.)$/.test(line),
+    );
+    if (end > 0) i = end + 1;
+  }
+  const add = (body, alias = "", mathPreview = "") => {
+    if (body.trim())
+      entries.push({
+        body,
+        alias,
+        mathPreview,
+        path: stack.map((h) => h.name),
+      });
+  };
+  const addBlock = (start) => {
+    const body = lines.slice(start, i).join("\n");
+    const suffix = lines[i]?.trim().match(followingAlias);
+    if (suffix) i++;
+    add(body, suffix?.[1] || pending);
+    pending = "";
+  };
+  while (i < lines.length) {
+    const line = lines[i],
+      trimmed = line.trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+    if (sourceTag && trimmed.startsWith("#")) {
+      const words = trimmed.toLowerCase().split(/\s+/);
+      if (
+        words.includes(sourceTag.toLowerCase()) &&
+        words.every((w) => w.startsWith("#"))
+      ) {
+        i++;
+        continue;
+      }
+    }
+    const alias = trimmed.match(aliasLine);
+    if (alias) {
+      pending = alias[1];
+      i++;
+      continue;
+    }
+    const headingAliases =
+      trimmed.match(followingHeadingAlias) || trimmed.match(headingAliasLine);
+    if (headingAliases && stack.length) {
+      const delimiter = /^-\s+Heading aliases/i.test(trimmed) ? /,|、/ : "、";
+      stack.at(-1).aliases.push(
+        ...headingAliases[1]
+          .split(delimiter)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      pending = "";
+      i++;
+      continue;
+    }
+    if (followingAlias.test(trimmed) || followingHeadingAlias.test(trimmed)) {
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("%%") || trimmed.startsWith("<!--")) {
+      const closing = trimmed.startsWith("%%") ? "%%" : "-->";
+      i++;
+      if (!trimmed.slice(closing === "%%" ? 2 : 4).includes(closing)) {
+        while (i < lines.length && !lines[i++].includes(closing)) {
+          /* skip note instructions */
+        }
+      }
+      pending = "";
+      continue;
+    }
+    const heading = line.match(headingLine);
+    if (heading) {
+      while (stack.length && stack.at(-1).level >= heading[1].length)
+        stack.pop();
+      const name = heading[2].replace(/[ \t]+#+$/, "").trim();
+      const item = {
+        name,
+        aliases: [],
+        level: heading[1].length,
+        line: i,
+        path: [...stack.map((h) => h.name), name],
+      };
+      headings.push(item);
+      stack.push(item);
+      pending = "";
+      i++;
+      continue;
+    }
+    if (startsTable(lines, i)) {
+      const start = i;
+      let previous = i - 1;
+      while (previous >= 0 && !lines[previous].trim()) previous--;
+      const columns = tableCells(line);
+      const hasPreview =
+        columns.length === 3 &&
+        ["数学预览", "Math preview"].includes(columns[2]);
+      const dictionary =
+        lines[previous]?.trim() === dictionaryMarker ||
+        (((["素材别名", "片段别称"].includes(columns[0]) &&
+          columns[1] === "插入内容") ||
+          (columns[0] === "Snippet alias" && columns[1] === "Insert text")) &&
+          (columns.length === 2 || hasPreview));
+      i += 2;
+      while (
+        i < lines.length &&
+        lines[i].includes("|") &&
+        !followingAlias.test(lines[i].trim()) &&
+        !headingLine.test(lines[i]) &&
+        !startsTable(lines, i)
+      )
+        i++;
+      if (!dictionary || followingAlias.test(lines[i]?.trim() || ""))
+        addBlock(start);
+      else {
+        for (const row of lines.slice(start + 2, i)) {
+          const [alias, ...cells] = tableCells(row);
+          if (cells.length)
+            add(
+              hasPreview ? cells[0] : cells.join("|"),
+              alias,
+              hasPreview ? cells[1] : "",
+            );
+        }
+        if (columns.length === 2 || hasPreview)
+          tables.push({ end: i, path: stack.map((h) => h.name), hasPreview });
+      }
+      pending = "";
+      continue;
+    }
+    const start = i++,
+      fence = line.match(fenceLine);
+    if (fence) {
+      const end = new RegExp(
+        "^\\s*" + fence[1][0] + "{" + fence[1].length + ",}\\s*$",
+      );
+      while (i < lines.length && !end.test(lines[i++])) {
+        /* consume fenced block */
+      }
+    } else if (trimmed.startsWith("$$") && !trimmed.slice(2).includes("$$")) {
+      while (i < lines.length && !lines[i++].trimEnd().endsWith("$$")) {
+        /* consume display math */
+      }
+    } else if (/^\s*>/.test(line)) {
+      while (i < lines.length && /^\s*>/.test(lines[i])) i++;
+    } else {
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !startsTable(lines, i) &&
+        !followingAlias.test(lines[i].trim()) &&
+        !followingHeadingAlias.test(lines[i].trim()) &&
+        !/^\s*(?:#|\||>|%%|<!--|`{3}|~{3}|\$\$)/.test(lines[i])
+      )
+        i++;
+      if (!pending && !followingAlias.test(lines[i]?.trim() || "")) {
+        for (const row of lines.slice(start, i)) add(row);
+        continue;
+      }
+    }
+    addBlock(start);
+  }
+  const shortcuts = headings
+    .flatMap((h) =>
+      h.aliases
+        .filter(
+          (alias) => /^[\p{P}\p{S}]+$/u.test(alias) && !/[\/|]/.test(alias),
+        )
+        .map((alias) => ({ alias, path: h.path })),
+    )
+    .sort((a, b) => b.alias.length - a.alias.length);
+  return { entries, headings, lines, tables, shortcuts };
+}
+
+function addToNote(text, request, locale = "zh") {
+  const headingPrefix =
+    locale === "zh" ? "- 分组别名：" : "- Heading aliases: ";
+  let idx = indexNote(text);
+  const path = request.path;
+  const aliases = request.pathAliases || [];
+  // Add any explicitly requested aliases to existing ancestors in the same vault transaction.
+  const existing = idx.headings
+    .filter(
+      (h) =>
+        aliases[h.path.length - 1] &&
+        scopeKey(h.path) === scopeKey(path.slice(0, h.path.length)),
+    )
+    .reverse();
+  let changed = false;
+  for (const h of existing) {
+    const extra = aliases[h.path.length - 1]
+      .split(locale === "zh" ? "、" : /,|、/)
+      .map((a) => a.trim())
+      .filter((a) => a && !h.aliases.includes(a));
+    if (!extra.length) continue;
+    const current = idx.lines[h.line + 1]?.match(followingHeadingAlias);
+    const value = current ? [current[1], ...extra] : extra;
+    const useEnglish = current
+      ? /^-\s+Heading/i.test(current[0])
+      : locale === "en";
+    const prefix = useEnglish ? "- Heading aliases: " : "- 分组别名：";
+    idx.lines.splice(
+      h.line + 1,
+      current ? 1 : 0,
+      prefix + value.join(useEnglish ? ", " : "、"),
+    );
+    changed = true;
+  }
+  if (changed) {
+    text = idx.lines.join(text.includes("\r\n") ? "\r\n" : "\n");
+    idx = indexNote(text);
+  }
+  if (
+    idx.entries.some(
+      (e) =>
+        scopeKey(e.path) === scopeKey(path) &&
+        e.body === request.term &&
+        (!request.alias || e.alias === request.alias),
+    )
+  )
+    return text;
+  let parent,
+    depth = 0;
+  while (depth < path.length) {
+    const h = idx.headings.find(
+      (h) => scopeKey(h.path) === scopeKey(path.slice(0, depth + 1)),
+    );
+    if (!h) break;
+    parent = h;
+    depth++;
+  }
+  const lines = idx.lines;
+  const next = !path.length
+    ? idx.headings[0]
+    : parent &&
+      idx.headings.find(
+        (h) =>
+          h.line > parent.line &&
+          (depth === path.length || h.level <= parent.level),
+      );
+  const pos = next?.line ?? lines.length;
+  const section = [];
+  let level = parent?.level || 0;
+  for (let i = depth; i < path.length; i++) {
+    if (++level > 6)
+      throw Error(
+        locale === "zh"
+          ? "Markdown 最多支持六级标题"
+          : "Markdown supports six heading levels.",
+      );
+    section.push("#".repeat(level) + " " + path[i]);
+    if (aliases[i]) section.push(headingPrefix + aliases[i]);
+    section.push("");
+  }
+  const block = /\n|^\s*(?:>|\x60{3}|~{3}|\$\$)/.test(request.term);
+  if (block) {
+    section.push(request.term);
+    if (request.alias)
+      section.push(
+        (locale === "zh" ? "- 别名：" : "- Alias: ") + request.alias,
+      );
+  } else {
+    const table = idx.tables.find((t) => scopeKey(t.path) === scopeKey(path));
+    const escapeCell = (s) => s.replace(/\|/g, "\\|");
+    const row =
+      "| " +
+      escapeCell(request.alias || "") +
+      " | " +
+      escapeCell(request.term) +
+      " |" +
+      (table?.hasPreview ? "  |" : "");
+    if (table) {
+      lines.splice(table.end, 0, row);
+      return lines.join(text.includes("\r\n") ? "\r\n" : "\n");
+    }
+    section.push(
+      locale === "zh" ? dictionaryHeader : "| Snippet alias | Insert text |",
+      "| --- | --- |",
+      row,
+    );
+  }
+  const before =
+    lines.slice(0, pos).join("\n") +
+    (pos < lines.length && pos > 0 ? "\n" : "");
+  const after = lines.slice(pos).join("\n");
+  const gap =
+    !before || before.endsWith("\n\n")
+      ? ""
+      : before.endsWith("\n")
+        ? "\n"
+        : "\n\n";
+  const result =
+    before + gap + section.join("\n") + (after ? "\n\n" + after : "\n");
+  return text.includes("\r\n") ? result.replace(/\n/g, "\r\n") : result;
+}
+
+function expand(body) {
+  const stops = [];
+  let text = "",
+    last = 0;
+  for (const match of body.matchAll(/(?<!\\)\$(\d+)(?![\d$])/g)) {
+    text += body.slice(last, match.index);
+    stops.push({ order: Number(match[1]), pos: text.length });
+    last = match.index + match[0].length;
+  }
+  return {
+    text: text + body.slice(last),
+    stops: stops.sort((a, b) => a.order - b.order),
+  };
+}
+
+function previewMarkdown(row) {
+  const body = row.body.trim();
+  const markdown = /^(?:>|#{1,6}\s|\x60|~{3}|!\[|\[\[|\|)/.test(body);
+  const bareMath =
+    !markdown &&
+    !/\n|(?<!\\)\$(?!\d)/.test(body) &&
+    (/^\\[a-zA-Z]+/.test(body) ||
+      (!/\p{Script=Han}/u.test(body) &&
+        /\\[a-zA-Z]+|[a-zA-Z0-9)][_^][\w{]/.test(body)));
+  if (row.mathPreview || bareMath) {
+    const tex = (row.mathPreview || body).replace(
+      /(?<!\\)\$\d+/g,
+      "{\\square}",
+    );
+    return "$$\n" + tex + "\n$$";
+  }
+  return row.body.replace(/(?<!\\)\$(\d+)(?![\d$])/g, "□");
+}
+
+module.exports = {
+  indexNote,
+  addToNote,
+  expand,
+  previewMarkdown,
+  searchKey,
+  scopeKey,
+  sameName,
+  dictionaryHeader,
+};

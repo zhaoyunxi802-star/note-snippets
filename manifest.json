@@ -1,0 +1,10 @@
+{
+  "id": "note-snippets",
+  "name": "Note Snippets",
+  "version": "1.2.0",
+  "minAppVersion": "1.5.7",
+  "description": "Find and insert Markdown snippets, reusable formulas, and tables from your own notes.",
+  "author": "zhaoyunxi802-star",
+  "authorUrl": "https://github.com/zhaoyunxi802-star",
+  "isDesktopOnly": false
+}

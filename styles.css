@@ -1,0 +1,52 @@
+.note-snippets-menu {
+  position: fixed;
+  z-index: var(--layer-popover, 300);
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(24rem, calc(100vw - 12px));
+  max-width: min(64rem, calc(100vw - 12px));
+  max-height: min(72vh, var(--snippet-room, 72vh));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  box-shadow: var(--shadow-s);
+}
+.note-snippets-menu .suggestion-item {
+  display: block;
+  min-height: 2em;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.note-snippet-preview { min-height: 1.5em; max-width: 100%; overflow-x: auto; }
+.note-snippet-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-snippet-preview > :first-child,
+.note-snippet-preview :is(p, pre, .callout, mjx-container[display]) { margin-block: .15em; }
+.note-snippet-preview :is(img, video) { max-height: 32vh; max-width: 100%; object-fit: contain; }
+
+.note-snippets-practice .practice-progress,
+.note-snippets-practice small { color: var(--text-muted); }
+.note-snippets-practice h3 { margin: .35em 0; }
+.note-snippets-practice .practice-query {
+  display: block; padding: .65em .85em; margin: .8em 0;
+  overflow-wrap: anywhere; user-select: text;
+}
+.note-snippets-practice .practice-editor {
+  background: var(--background-primary); border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s); padding: .45em .7em;
+}
+.note-snippets-practice .practice-editor:focus-within { border-color: var(--interactive-accent); }
+.note-snippets-practice .cm-editor.cm-focused { outline: none; }
+.note-snippets-practice .practice-candidates .note-snippets-menu {
+  position: static; width: 100%; min-width: 0; max-height: 24vh; margin: .2em 0;
+}
+.note-snippets-practice .practice-feedback:not(:empty) { margin: .75em 0; }
+.note-snippets-practice details { margin-block: .8em; }
+.note-snippets-practice details pre { max-height: 18vh; overflow: auto; user-select: text; }
+.note-snippets-practice .practice-actions { display: flex; gap: .5em; margin-block: .8em; }
