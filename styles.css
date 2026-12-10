@@ -50,3 +50,10 @@
 .note-snippets-practice details { margin-block: .8em; }
 .note-snippets-practice details pre { max-height: 18vh; overflow: auto; user-select: text; }
 .note-snippets-practice .practice-actions { display: flex; gap: .5em; margin-block: .8em; }
+
+.note-snippets-menu .suggestion-item:has(> .note-snippets-delete) {
+  display: flex; align-items: flex-start; gap: .75em;
+}
+.note-snippets-menu .suggestion-item > .note-snippet-preview { flex: 1; min-width: 0; }
+.note-snippets-menu .note-snippets-delete { flex: none; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.note-snippets-menu .note-snippets-delete.is-armed { color: var(--text-error); outline: 2px solid currentColor; }

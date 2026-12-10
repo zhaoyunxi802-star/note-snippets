@@ -43,7 +43,7 @@ function indexNote(text, sourceTag = "") {
     headings = [],
     stack = [],
     tables = [];
-  let pending = "",
+  let pendingLine = -1, pending = "",
     i = 0;
   if (lines[0] === "---") {
     const end = lines.findIndex(
@@ -51,12 +51,12 @@ function indexNote(text, sourceTag = "") {
     );
     if (end > 0) i = end + 1;
   }
-  const add = (body, alias = "", mathPreview = "") => {
+  const add = (body, start, end, alias = "", mathPreview = "", prefixLine = -1) => {
     if (body.trim())
       entries.push({
         body,
         alias,
-        mathPreview,
+        mathPreview, start, end, prefixLine,
         path: stack.map((h) => h.name),
       });
   };
@@ -64,7 +64,7 @@ function indexNote(text, sourceTag = "") {
     const body = lines.slice(start, i).join("\n");
     const suffix = lines[i]?.trim().match(followingAlias);
     if (suffix) i++;
-    add(body, suffix?.[1] || pending);
+    add(body, start, i, suffix?.[1] || pending, "", pending ? pendingLine : -1);
     pending = "";
   };
   while (i < lines.length) {
@@ -87,6 +87,7 @@ function indexNote(text, sourceTag = "") {
     const alias = trimmed.match(aliasLine);
     if (alias) {
       pending = alias[1];
+      pendingLine = i;
       i++;
       continue;
     }
@@ -163,11 +164,12 @@ function indexNote(text, sourceTag = "") {
       if (!dictionary || followingAlias.test(lines[i]?.trim() || ""))
         addBlock(start);
       else {
-        for (const row of lines.slice(start + 2, i)) {
+        for (let n = start + 2; n < i; n++) {
+          const row = lines[n];
           const [alias, ...cells] = tableCells(row);
           if (cells.length)
             add(
-              hasPreview ? cells[0] : cells.join("|"),
+              hasPreview ? cells[0] : cells.join("|"), n, n + 1,
               alias,
               hasPreview ? cells[1] : "",
             );
@@ -204,7 +206,7 @@ function indexNote(text, sourceTag = "") {
       )
         i++;
       if (!pending && !followingAlias.test(lines[i]?.trim() || "")) {
-        for (const row of lines.slice(start, i)) add(row);
+        for (let n = start; n < i; n++) add(lines[n], n, n + 1);
         continue;
       }
     }
@@ -220,6 +222,12 @@ function indexNote(text, sourceTag = "") {
     )
     .sort((a, b) => b.alias.length - a.alias.length);
   return { entries, headings, lines, tables, shortcuts };
+}
+
+// Keep every untouched line and its original line ending byte-for-byte.
+function removeEntry(text, { start, end, prefixLine }) {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [];
+  return lines.filter((_, n) => n !== prefixLine && (n < start || n >= end)).join("");
 }
 
 function addToNote(text, request, locale = "zh") {
@@ -381,6 +389,7 @@ function previewMarkdown(row) {
 module.exports = {
   indexNote,
   addToNote,
+  removeEntry,
   expand,
   previewMarkdown,
   searchKey,

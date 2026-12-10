@@ -107,6 +107,7 @@ function candidates(index, raw, browse, separator, source) {
     if (rank < 3)
       result.push({
         type: "entry",
+        entry: e,
         label: e.body,
         body: e.body,
         mathPreview: e.mathPreview,

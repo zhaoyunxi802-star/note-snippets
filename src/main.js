@@ -1,7 +1,7 @@
 const { Plugin, getAllTags } = require("obsidian");
 const { ViewPlugin } = require("@codemirror/view");
-const { indexNote, addToNote } = require("./format");
-const { SnippetMenu } = require("./menu");
+const { indexNote, addToNote, removeEntry } = require("./format");
+const { SnippetMenu, activationCommands } = require("./menu");
 const { SnippetSettings, defaults } = require("./settings");
 const { PracticeModal } = require("./tutorial");
 const { language, t } = require("./language");
@@ -67,6 +67,24 @@ module.exports = class NoteSnippets extends Plugin {
     );
     this.register(() => this.sources.clear());
     workspace.onLayoutReady(() => void this.reloadIndex());
+    for (const [id, zh, en, key] of activationCommands) {
+      this.addCommand({
+        id, name: t(zh, en),
+        checkCallback: (checking) => {
+          const leaf = workspace.activeLeaf;
+          if (!leaf) return false;
+          const menu = [...this.menus].find((m) => {
+            const node = m.canvasFrame ?? m.view.dom;
+            return leaf.containerEl.contains(node) &&
+              (m.focused || m.view === leaf.view.editor?.cm) &&
+              !m.view.state.readOnly && m.view.state.selection.main.empty;
+          });
+          if (!menu) return false;
+          if (!checking) menu.activate(key);
+          return true;
+        },
+      });
+    }
     this.addCommand({
       id: "start-tutorial",
       name: t("开始入门练习", "Start guided practice"),
@@ -144,6 +162,25 @@ module.exports = class NoteSnippets extends Plugin {
         .map((f) => this.refreshFile(f, undefined, false)),
     );
     this.publishIndex();
+  }
+  canDelete(row) {
+    return row?.type === "entry" && this.sources.has(row.source) &&
+      (row.source.path === this.settings.source ||
+        (this.settings.deleteTagged && this.isSource(row.source)));
+  }
+  async deleteEntry(row) {
+    const file = row.source, record = this.sources.get(file);
+    const changed = () => Error(t("来源笔记已变化，请重新选择素材。", "The source changed. Select the snippet again."));
+    if (!this.canDelete(row) || !record?.indexed?.entries.includes(row.entry)) throw changed();
+    try {
+      await this.app.vault.process(file, (text) => {
+        if (!this.canDelete(row) || text !== record.text ||
+            this.app.vault.getFileByPath(file.path) !== file) throw changed();
+        return removeEntry(text, row.entry);
+      });
+    } finally {
+      await this.refreshFile(file);
+    }
   }
   async saveEntry(row) {
     const file = this.app.vault.getFileByPath(this.settings.source);

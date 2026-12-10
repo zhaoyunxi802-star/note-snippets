@@ -1,14 +1,18 @@
-const { Notice, MarkdownRenderer, Component } = require("obsidian");
+const { Notice, MarkdownRenderer, Component, Keymap } = require("obsidian");
 
 const { candidates } = require("./search");
 const { t } = require("./language");
 const { expand, previewMarkdown } = require("./format");
 
+const activationCommands = [
+  ["search-snippets", "搜索素材", "Search snippets", "trigger"],
+  ["browse-snippet-headings", "浏览素材分组", "Browse snippet headings", "browseTrigger"],
+];
+
 class SnippetMenu {
   constructor(view, plugin) {
     this.view = view;
     this.plugin = plugin;
-    this.win = view.dom.ownerDocument.defaultView;
     this.rows = [];
     this.stops = [];
     this.first = null;
@@ -26,13 +30,41 @@ class SnippetMenu {
     this.reposition = () => {
       if (this.popup) this.schedule();
     };
-    this.win.addEventListener("keydown", this.key, true);
-    this.win.addEventListener("keyup", this.keyUp, true);
-    this.win.addEventListener("pointerdown", this.outside, true);
-    this.win.addEventListener("resize", this.reposition);
-    this.win.addEventListener("scroll", this.reposition, true);
+    // Canvas can adopt an already-created editor into its own document.
+    this.bindInputWindow = () => {
+      const win = view.contentDOM.ownerDocument.defaultView;
+      if (!win || win === this.win) return;
+      this.listeners?.abort();
+      if (this.win) {
+        this.win.cancelAnimationFrame(this.frame);
+        this.frame = 0;
+        this.close();
+      }
+      this.win = win;
+      this.listeners = new win.AbortController();
+      const options = { capture: true, signal: this.listeners.signal };
+      win.addEventListener("keydown", this.key, options);
+      win.addEventListener("keyup", this.keyUp, options);
+      const host = this.canvasFrame?.ownerDocument.defaultView;
+      for (const target of host ? [win, host] : [win]) {
+        target.addEventListener("pointerdown", this.outside, options);
+        target.addEventListener("resize", this.reposition, options);
+        target.addEventListener("scroll", this.reposition, options);
+      }
+    };
+    view.contentDOM.addEventListener("focus", this.bindInputWindow, true);
+    this.bindInputWindow();
+  }
+  get canvasFrame() {
+    const frame = this.view.dom.ownerDocument.defaultView?.frameElement;
+    return frame?.closest(".canvas-node") ? frame : null;
+  }
+  get focused() {
+    const el = this.view.contentDOM;
+    return el.contains(el.ownerDocument.activeElement);
   }
   update(u) {
+    this.bindInputWindow();
     if (this.first?.sealed && (u.docChanged || u.selectionSet))
       this.first = null;
     if (this.first && u.docChanged)
@@ -91,6 +123,7 @@ class SnippetMenu {
   }
   close() {
     this.releasePreviews();
+    this.resetDelete();
     this.scope = null;
     this.from = null;
     this.rows = [];
@@ -105,11 +138,12 @@ class SnippetMenu {
   refresh() {
     if (this.from === null) return;
     const raw = this.query();
-    if (raw === null || !this.view.hasFocus) {
+    if (raw === null || !this.focused) {
       this.close();
       return;
     }
     if (this.lastQuery !== raw || this.lastIndex !== this.plugin.index) {
+      this.resetDelete();
       this.lastQuery = raw;
       this.lastIndex = this.plugin.index;
       this.selected = 0;
@@ -128,7 +162,7 @@ class SnippetMenu {
     this.position();
   }
   draw() {
-    const doc = this.view.dom.ownerDocument;
+    const doc = this.popupHost.ownerDocument;
     if (!this.popup) {
       this.popup = doc.createElement("div");
       this.popup.className = "note-snippets-menu";
@@ -144,7 +178,21 @@ class SnippetMenu {
         e.preventDefault();
         const row = e.target.closest("[data-index]");
         if (row) {
-          this.selected = Number(row.dataset.index);
+          const index = Number(row.dataset.index);
+          if (e.target.closest(".note-snippets-delete")) {
+            if (this.selected !== index) {
+              this.resetDelete();
+              this.popup.children[this.selected]?.classList.remove("is-selected");
+              this.popup.children[this.selected]?.setAttribute("aria-selected", "false");
+              this.selected = index;
+              row.classList.add("is-selected");
+              row.setAttribute("aria-selected", "true");
+            }
+            void this.requestDelete(this.rows[index]);
+            return;
+          }
+          this.resetDelete();
+          this.selected = index;
           void this.accept();
         }
       });
@@ -164,7 +212,7 @@ class SnippetMenu {
     this.previews = new Component();
     this.previews.load();
     const component = this.previews;
-    this.observer = new this.win.IntersectionObserver(
+    this.observer = new this.popup.ownerDocument.defaultView.IntersectionObserver(
       (records) => {
         if (component !== this.previews) return;
         for (const { target, isIntersecting } of records) {
@@ -212,6 +260,15 @@ class SnippetMenu {
         item.setAttribute("aria-label", row.body);
         item.append(preview);
         this.observer.observe(preview);
+        if (this.plugin.canDelete?.(row)) {
+          const button = item.ownerDocument.createElement("button");
+          button.type = "button";
+          button.className = "note-snippets-delete";
+          button.tabIndex = -1;
+          button.textContent = t("删除", "Delete");
+          button.title = t("从来源笔记删除", "Delete from source") + " · " + row.source.path + " (→ Delete)";
+          item.append(button);
+        }
       } else
         item.textContent =
           row.type === "heading"
@@ -220,8 +277,40 @@ class SnippetMenu {
     });
     this.rendered = Math.min(this.rows.length, end);
   }
+  setDeleteAction(row, confirming) {
+    const button = this.popup?.children[this.selected]?.querySelector(".note-snippets-delete");
+    if (!button) return;
+    this.deleteAction = { row, confirming, button };
+    button.classList.add("is-armed");
+    button.textContent = confirming ? t("确认删除 ↵", "Confirm deletion ↵") : t("删除 · Delete", "Delete · Del");
+  }
+  resetDelete() {
+    if (!this.deleteAction) return;
+    this.deleteAction.button.classList.remove("is-armed");
+    this.deleteAction.button.textContent = t("删除", "Delete");
+    this.deleteAction = null;
+  }
+  async requestDelete(row) {
+    if (this.deleting || !this.plugin.canDelete?.(row)) return;
+    if (this.plugin.settings.confirmDelete &&
+        !(this.deleteAction?.row === row && this.deleteAction.confirming)) {
+      this.setDeleteAction(row, true);
+      return;
+    }
+    this.resetDelete();
+    this.deleting = true;
+    try {
+      await this.plugin.deleteEntry(row);
+      new Notice(t("已从来源笔记删除素材", "Deleted snippet from source"));
+    } catch (error) {
+      new Notice(error.message);
+    } finally {
+      this.deleting = false;
+      this.refresh();
+    }
+  }
   get popupHost() {
-    return this.view.dom.ownerDocument.body;
+    return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument).body;
   }
   position() {
     if (!this.popup) return;
@@ -231,9 +320,20 @@ class SnippetMenu {
       return;
     }
     const pop = this.popup;
-    const below = rect.bottom + 4;
-    const roomBelow = Math.max(0, this.win.innerHeight - below - 4);
-    const roomAbove = Math.max(0, rect.top - 8);
+    const win = pop.ownerDocument.defaultView;
+    let { left, top, bottom } = rect;
+    const frame = this.canvasFrame;
+    if (frame && frame.offsetWidth && frame.offsetHeight) {
+      const bounds = frame.getBoundingClientRect();
+      const sx = bounds.width / frame.offsetWidth;
+      const sy = bounds.height / frame.offsetHeight;
+      left = bounds.left + (left + frame.clientLeft) * sx;
+      top = bounds.top + (top + frame.clientTop) * sy;
+      bottom = bounds.top + (bottom + frame.clientTop) * sy;
+    }
+    const below = bottom + 4;
+    const roomBelow = Math.max(0, win.innerHeight - below - 4);
+    const roomAbove = Math.max(0, top - 8);
     pop.style.setProperty(
       "--snippet-room",
       Math.max(roomBelow, roomAbove) + "px",
@@ -241,12 +341,12 @@ class SnippetMenu {
     pop.style.left =
       Math.max(
         4,
-        Math.min(rect.left, this.win.innerWidth - pop.offsetWidth - 6),
+        Math.min(left, win.innerWidth - pop.offsetWidth - 6),
       ) + "px";
     pop.style.top =
       (pop.offsetHeight <= roomBelow
         ? below
-        : Math.max(4, rect.top - pop.offsetHeight - 4)) + "px";
+        : Math.max(4, top - pop.offsetHeight - 4)) + "px";
   }
   async accept() {
     const row = this.rows[this.selected];
@@ -295,6 +395,27 @@ class SnippetMenu {
   savedNotice() {
     new Notice(t("已存入素材笔记", "Saved to default note"));
   }
+  activate(key) {
+    this.view.contentDOM.focus();
+    const from = this.from ?? this.head;
+    this.replace(from, this.head, this.plugin.settings[key]);
+    this.open(from);
+  }
+  canvasBinding(event) {
+    if (!this.canvasFrame || !this.view.state.selection.main.empty) return;
+    // Obsidian's global shortcut dispatch does not reach Canvas's inner document.
+    const modifiers = Keymap.getModifiers(event);
+    const manager = this.plugin.app.hotkeyManager;
+    for (const [id, , , key] of activationCommands) {
+      const command = this.plugin.manifest.id + ":" + id;
+      const bindings = manager?.getHotkeys(command) ?? [];
+      if (bindings.some(binding =>
+        Keymap.compileModifiers(binding.modifiers) === modifiers &&
+        (binding.code ? binding.code === event.code :
+          binding.key?.toLowerCase() === event.key.toLowerCase())
+      )) return key;
+    }
+  }
   onKey(e) {
     const v = this.view;
     if (
@@ -310,10 +431,36 @@ class SnippetMenu {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
+    const activation = this.canvasBinding(e);
+    if (activation) {
+      eat();
+      if (!e.repeat) this.activate(activation);
+      return;
+    }
     const modified = e.ctrlKey || e.altKey || e.metaKey;
     if (this.from !== null) {
       this.refresh();
       if (this.from !== null && !modified) {
+        const row = this.rows[this.selected];
+        if (e.key === "ArrowRight" && !e.shiftKey) {
+          eat();
+          if (!this.deleteAction && this.plugin.canDelete?.(row)) this.setDeleteAction(row, false);
+          return;
+        }
+        if (this.deleteAction) {
+          const confirming = this.deleteAction.confirming;
+          if (e.key === "Delete" || (confirming && e.key === "Enter")) {
+            eat();
+            if (!e.repeat && (!confirming || e.key === "Enter")) void this.requestDelete(row);
+            return;
+          }
+          this.resetDelete();
+          if (["Escape", "ArrowLeft", "Enter", " "].includes(e.key)) { eat(); return; }
+        }
+        if (!e.shiftKey && (e.key === "ArrowLeft" || e.key === "Delete")) {
+          eat();
+          return;
+        }
         if (e.key === "Escape") {
           eat();
           this.close();
@@ -327,8 +474,9 @@ class SnippetMenu {
           );
           return;
         }
-        if (["ArrowDown", "ArrowUp"].includes(e.key) && this.rows.length) {
+        if (["ArrowDown", "ArrowUp"].includes(e.key)) {
           eat();
+          if (!this.rows.length) return;
           const previous = this.popup.children[this.selected];
           previous?.classList.remove("is-selected");
           previous?.setAttribute("aria-selected", "false");
@@ -383,6 +531,7 @@ class SnippetMenu {
       )
     )
       this.stops = [];
+    if (this.plugin.settings.characterTriggers === false) return;
     const s = v.state,
       triggers = this.triggers,
       head = this.head;
@@ -441,13 +590,10 @@ class SnippetMenu {
   destroy() {
     this.win.cancelAnimationFrame(this.frame);
     this.close();
-    this.win.removeEventListener("keydown", this.key, true);
-    this.win.removeEventListener("keyup", this.keyUp, true);
-    this.win.removeEventListener("pointerdown", this.outside, true);
-    this.win.removeEventListener("resize", this.reposition);
-    this.win.removeEventListener("scroll", this.reposition, true);
+    this.view.contentDOM.removeEventListener("focus", this.bindInputWindow, true);
+    this.listeners.abort();
     this.plugin.menus.delete(this);
   }
 }
 
-module.exports = { SnippetMenu };
+module.exports = { SnippetMenu, activationCommands };

@@ -36,19 +36,22 @@ var require_format = __commonJS({
     function indexNote2(text, sourceTag = "") {
       const lines = text.replace(/\r\n/g, "\n").split("\n");
       const entries = [], headings = [], stack = [], tables = [];
-      let pending = "", i = 0;
+      let pendingLine = -1, pending = "", i = 0;
       if (lines[0] === "---") {
         const end = lines.findIndex(
           (line, n) => n > 0 && /^(---|\.\.\.)$/.test(line)
         );
         if (end > 0) i = end + 1;
       }
-      const add = (body, alias = "", mathPreview = "") => {
+      const add = (body, start, end, alias = "", mathPreview = "", prefixLine = -1) => {
         if (body.trim())
           entries.push({
             body,
             alias,
             mathPreview,
+            start,
+            end,
+            prefixLine,
             path: stack.map((h) => h.name)
           });
       };
@@ -56,7 +59,7 @@ var require_format = __commonJS({
         const body = lines.slice(start, i).join("\n");
         const suffix = lines[i]?.trim().match(followingAlias);
         if (suffix) i++;
-        add(body, suffix?.[1] || pending);
+        add(body, start, i, suffix?.[1] || pending, "", pending ? pendingLine : -1);
         pending = "";
       };
       while (i < lines.length) {
@@ -75,6 +78,7 @@ var require_format = __commonJS({
         const alias = trimmed.match(aliasLine);
         if (alias) {
           pending = alias[1];
+          pendingLine = i;
           i++;
           continue;
         }
@@ -133,11 +137,14 @@ var require_format = __commonJS({
           if (!dictionary || followingAlias.test(lines[i]?.trim() || ""))
             addBlock(start2);
           else {
-            for (const row of lines.slice(start2 + 2, i)) {
+            for (let n = start2 + 2; n < i; n++) {
+              const row = lines[n];
               const [alias2, ...cells] = tableCells(row);
               if (cells.length)
                 add(
                   hasPreview ? cells[0] : cells.join("|"),
+                  n,
+                  n + 1,
                   alias2,
                   hasPreview ? cells[1] : ""
                 );
@@ -164,7 +171,7 @@ var require_format = __commonJS({
           while (i < lines.length && lines[i].trim() && !startsTable(lines, i) && !followingAlias.test(lines[i].trim()) && !followingHeadingAlias.test(lines[i].trim()) && !/^\s*(?:#|\||>|%%|<!--|`{3}|~{3}|\$\$)/.test(lines[i]))
             i++;
           if (!pending && !followingAlias.test(lines[i]?.trim() || "")) {
-            for (const row of lines.slice(start, i)) add(row);
+            for (let n = start; n < i; n++) add(lines[n], n, n + 1);
             continue;
           }
         }
@@ -176,6 +183,10 @@ var require_format = __commonJS({
         ).map((alias) => ({ alias, path: h.path }))
       ).sort((a, b) => b.alias.length - a.alias.length);
       return { entries, headings, lines, tables, shortcuts };
+    }
+    function removeEntry2(text, { start, end, prefixLine }) {
+      const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [];
+      return lines.filter((_, n) => n !== prefixLine && (n < start || n >= end)).join("");
     }
     function addToNote2(text, request, locale = "zh") {
       const headingPrefix = locale === "zh" ? "- \u5206\u7EC4\u522B\u540D\uFF1A" : "- Heading aliases: ";
@@ -289,6 +300,7 @@ var require_format = __commonJS({
     module2.exports = {
       indexNote: indexNote2,
       addToNote: addToNote2,
+      removeEntry: removeEntry2,
       expand,
       previewMarkdown,
       searchKey,
@@ -395,6 +407,7 @@ var require_search = __commonJS({
         if (rank < 3)
           result.push({
             type: "entry",
+            entry: e,
             label: e.body,
             body: e.body,
             mathPreview: e.mathPreview,
@@ -439,15 +452,18 @@ var require_language = __commonJS({
 // src/menu.js
 var require_menu = __commonJS({
   "src/menu.js"(exports2, module2) {
-    var { Notice, MarkdownRenderer, Component } = require("obsidian");
+    var { Notice, MarkdownRenderer, Component, Keymap } = require("obsidian");
     var { candidates } = require_search();
     var { t: t2 } = require_language();
     var { expand, previewMarkdown } = require_format();
+    var activationCommands2 = [
+      ["search-snippets", "\u641C\u7D22\u7D20\u6750", "Search snippets", "trigger"],
+      ["browse-snippet-headings", "\u6D4F\u89C8\u7D20\u6750\u5206\u7EC4", "Browse snippet headings", "browseTrigger"]
+    ];
     var SnippetMenu2 = class {
       constructor(view, plugin) {
         this.view = view;
         this.plugin = plugin;
-        this.win = view.dom.ownerDocument.defaultView;
         this.rows = [];
         this.stops = [];
         this.first = null;
@@ -465,13 +481,40 @@ var require_menu = __commonJS({
         this.reposition = () => {
           if (this.popup) this.schedule();
         };
-        this.win.addEventListener("keydown", this.key, true);
-        this.win.addEventListener("keyup", this.keyUp, true);
-        this.win.addEventListener("pointerdown", this.outside, true);
-        this.win.addEventListener("resize", this.reposition);
-        this.win.addEventListener("scroll", this.reposition, true);
+        this.bindInputWindow = () => {
+          const win = view.contentDOM.ownerDocument.defaultView;
+          if (!win || win === this.win) return;
+          this.listeners?.abort();
+          if (this.win) {
+            this.win.cancelAnimationFrame(this.frame);
+            this.frame = 0;
+            this.close();
+          }
+          this.win = win;
+          this.listeners = new win.AbortController();
+          const options = { capture: true, signal: this.listeners.signal };
+          win.addEventListener("keydown", this.key, options);
+          win.addEventListener("keyup", this.keyUp, options);
+          const host = this.canvasFrame?.ownerDocument.defaultView;
+          for (const target of host ? [win, host] : [win]) {
+            target.addEventListener("pointerdown", this.outside, options);
+            target.addEventListener("resize", this.reposition, options);
+            target.addEventListener("scroll", this.reposition, options);
+          }
+        };
+        view.contentDOM.addEventListener("focus", this.bindInputWindow, true);
+        this.bindInputWindow();
+      }
+      get canvasFrame() {
+        const frame = this.view.dom.ownerDocument.defaultView?.frameElement;
+        return frame?.closest(".canvas-node") ? frame : null;
+      }
+      get focused() {
+        const el = this.view.contentDOM;
+        return el.contains(el.ownerDocument.activeElement);
       }
       update(u) {
+        this.bindInputWindow();
         if (this.first?.sealed && (u.docChanged || u.selectionSet))
           this.first = null;
         if (this.first && u.docChanged)
@@ -521,6 +564,7 @@ var require_menu = __commonJS({
       }
       close() {
         this.releasePreviews();
+        this.resetDelete();
         this.scope = null;
         this.from = null;
         this.rows = [];
@@ -535,11 +579,12 @@ var require_menu = __commonJS({
       refresh() {
         if (this.from === null) return;
         const raw = this.query();
-        if (raw === null || !this.view.hasFocus) {
+        if (raw === null || !this.focused) {
           this.close();
           return;
         }
         if (this.lastQuery !== raw || this.lastIndex !== this.plugin.index) {
+          this.resetDelete();
           this.lastQuery = raw;
           this.lastIndex = this.plugin.index;
           this.selected = 0;
@@ -558,7 +603,7 @@ var require_menu = __commonJS({
         this.position();
       }
       draw() {
-        const doc = this.view.dom.ownerDocument;
+        const doc = this.popupHost.ownerDocument;
         if (!this.popup) {
           this.popup = doc.createElement("div");
           this.popup.className = "note-snippets-menu";
@@ -574,7 +619,21 @@ var require_menu = __commonJS({
             e.preventDefault();
             const row = e.target.closest("[data-index]");
             if (row) {
-              this.selected = Number(row.dataset.index);
+              const index = Number(row.dataset.index);
+              if (e.target.closest(".note-snippets-delete")) {
+                if (this.selected !== index) {
+                  this.resetDelete();
+                  this.popup.children[this.selected]?.classList.remove("is-selected");
+                  this.popup.children[this.selected]?.setAttribute("aria-selected", "false");
+                  this.selected = index;
+                  row.classList.add("is-selected");
+                  row.setAttribute("aria-selected", "true");
+                }
+                void this.requestDelete(this.rows[index]);
+                return;
+              }
+              this.resetDelete();
+              this.selected = index;
               void this.accept();
             }
           });
@@ -592,7 +651,7 @@ var require_menu = __commonJS({
         this.previews = new Component();
         this.previews.load();
         const component = this.previews;
-        this.observer = new this.win.IntersectionObserver(
+        this.observer = new this.popup.ownerDocument.defaultView.IntersectionObserver(
           (records) => {
             if (component !== this.previews) return;
             for (const { target, isIntersecting } of records) {
@@ -634,13 +693,53 @@ var require_menu = __commonJS({
             item.setAttribute("aria-label", row.body);
             item.append(preview);
             this.observer.observe(preview);
+            if (this.plugin.canDelete?.(row)) {
+              const button = item.ownerDocument.createElement("button");
+              button.type = "button";
+              button.className = "note-snippets-delete";
+              button.tabIndex = -1;
+              button.textContent = t2("\u5220\u9664", "Delete");
+              button.title = t2("\u4ECE\u6765\u6E90\u7B14\u8BB0\u5220\u9664", "Delete from source") + " \xB7 " + row.source.path + " (\u2192 Delete)";
+              item.append(button);
+            }
           } else
             item.textContent = row.type === "heading" ? "\u25B8 " + row.label : t2("\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Save to default note");
         });
         this.rendered = Math.min(this.rows.length, end);
       }
+      setDeleteAction(row, confirming) {
+        const button = this.popup?.children[this.selected]?.querySelector(".note-snippets-delete");
+        if (!button) return;
+        this.deleteAction = { row, confirming, button };
+        button.classList.add("is-armed");
+        button.textContent = confirming ? t2("\u786E\u8BA4\u5220\u9664 \u21B5", "Confirm deletion \u21B5") : t2("\u5220\u9664 \xB7 Delete", "Delete \xB7 Del");
+      }
+      resetDelete() {
+        if (!this.deleteAction) return;
+        this.deleteAction.button.classList.remove("is-armed");
+        this.deleteAction.button.textContent = t2("\u5220\u9664", "Delete");
+        this.deleteAction = null;
+      }
+      async requestDelete(row) {
+        if (this.deleting || !this.plugin.canDelete?.(row)) return;
+        if (this.plugin.settings.confirmDelete && !(this.deleteAction?.row === row && this.deleteAction.confirming)) {
+          this.setDeleteAction(row, true);
+          return;
+        }
+        this.resetDelete();
+        this.deleting = true;
+        try {
+          await this.plugin.deleteEntry(row);
+          new Notice(t2("\u5DF2\u4ECE\u6765\u6E90\u7B14\u8BB0\u5220\u9664\u7D20\u6750", "Deleted snippet from source"));
+        } catch (error) {
+          new Notice(error.message);
+        } finally {
+          this.deleting = false;
+          this.refresh();
+        }
+      }
       get popupHost() {
-        return this.view.dom.ownerDocument.body;
+        return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument).body;
       }
       position() {
         if (!this.popup) return;
@@ -650,18 +749,29 @@ var require_menu = __commonJS({
           return;
         }
         const pop = this.popup;
-        const below = rect.bottom + 4;
-        const roomBelow = Math.max(0, this.win.innerHeight - below - 4);
-        const roomAbove = Math.max(0, rect.top - 8);
+        const win = pop.ownerDocument.defaultView;
+        let { left, top, bottom } = rect;
+        const frame = this.canvasFrame;
+        if (frame && frame.offsetWidth && frame.offsetHeight) {
+          const bounds = frame.getBoundingClientRect();
+          const sx = bounds.width / frame.offsetWidth;
+          const sy = bounds.height / frame.offsetHeight;
+          left = bounds.left + (left + frame.clientLeft) * sx;
+          top = bounds.top + (top + frame.clientTop) * sy;
+          bottom = bounds.top + (bottom + frame.clientTop) * sy;
+        }
+        const below = bottom + 4;
+        const roomBelow = Math.max(0, win.innerHeight - below - 4);
+        const roomAbove = Math.max(0, top - 8);
         pop.style.setProperty(
           "--snippet-room",
           Math.max(roomBelow, roomAbove) + "px"
         );
         pop.style.left = Math.max(
           4,
-          Math.min(rect.left, this.win.innerWidth - pop.offsetWidth - 6)
+          Math.min(left, win.innerWidth - pop.offsetWidth - 6)
         ) + "px";
-        pop.style.top = (pop.offsetHeight <= roomBelow ? below : Math.max(4, rect.top - pop.offsetHeight - 4)) + "px";
+        pop.style.top = (pop.offsetHeight <= roomBelow ? below : Math.max(4, top - pop.offsetHeight - 4)) + "px";
       }
       async accept() {
         const row = this.rows[this.selected];
@@ -704,6 +814,24 @@ var require_menu = __commonJS({
       savedNotice() {
         new Notice(t2("\u5DF2\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Saved to default note"));
       }
+      activate(key) {
+        this.view.contentDOM.focus();
+        const from = this.from ?? this.head;
+        this.replace(from, this.head, this.plugin.settings[key]);
+        this.open(from);
+      }
+      canvasBinding(event) {
+        if (!this.canvasFrame || !this.view.state.selection.main.empty) return;
+        const modifiers = Keymap.getModifiers(event);
+        const manager = this.plugin.app.hotkeyManager;
+        for (const [id, , , key] of activationCommands2) {
+          const command = this.plugin.manifest.id + ":" + id;
+          const bindings = manager?.getHotkeys(command) ?? [];
+          if (bindings.some(
+            (binding) => Keymap.compileModifiers(binding.modifiers) === modifiers && (binding.code ? binding.code === event.code : binding.key?.toLowerCase() === event.key.toLowerCase())
+          )) return key;
+        }
+      }
       onKey(e) {
         const v = this.view;
         if (!e.composedPath().includes(v.contentDOM) || v.state.readOnly || e.isComposing || e.keyCode === 229 || v.composing)
@@ -713,10 +841,39 @@ var require_menu = __commonJS({
           e.preventDefault();
           e.stopImmediatePropagation();
         };
+        const activation = this.canvasBinding(e);
+        if (activation) {
+          eat();
+          if (!e.repeat) this.activate(activation);
+          return;
+        }
         const modified = e.ctrlKey || e.altKey || e.metaKey;
         if (this.from !== null) {
           this.refresh();
           if (this.from !== null && !modified) {
+            const row = this.rows[this.selected];
+            if (e.key === "ArrowRight" && !e.shiftKey) {
+              eat();
+              if (!this.deleteAction && this.plugin.canDelete?.(row)) this.setDeleteAction(row, false);
+              return;
+            }
+            if (this.deleteAction) {
+              const confirming = this.deleteAction.confirming;
+              if (e.key === "Delete" || confirming && e.key === "Enter") {
+                eat();
+                if (!e.repeat && (!confirming || e.key === "Enter")) void this.requestDelete(row);
+                return;
+              }
+              this.resetDelete();
+              if (["Escape", "ArrowLeft", "Enter", " "].includes(e.key)) {
+                eat();
+                return;
+              }
+            }
+            if (!e.shiftKey && (e.key === "ArrowLeft" || e.key === "Delete")) {
+              eat();
+              return;
+            }
             if (e.key === "Escape") {
               eat();
               this.close();
@@ -730,8 +887,9 @@ var require_menu = __commonJS({
               );
               return;
             }
-            if (["ArrowDown", "ArrowUp"].includes(e.key) && this.rows.length) {
+            if (["ArrowDown", "ArrowUp"].includes(e.key)) {
               eat();
+              if (!this.rows.length) return;
               const previous = this.popup.children[this.selected];
               previous?.classList.remove("is-selected");
               previous?.setAttribute("aria-selected", "false");
@@ -778,6 +936,7 @@ var require_menu = __commonJS({
           e.key
         ))
           this.stops = [];
+        if (this.plugin.settings.characterTriggers === false) return;
         const s = v.state, triggers = this.triggers, head = this.head;
         const pending = this.first;
         this.first = null;
@@ -818,29 +977,26 @@ var require_menu = __commonJS({
       destroy() {
         this.win.cancelAnimationFrame(this.frame);
         this.close();
-        this.win.removeEventListener("keydown", this.key, true);
-        this.win.removeEventListener("keyup", this.keyUp, true);
-        this.win.removeEventListener("pointerdown", this.outside, true);
-        this.win.removeEventListener("resize", this.reposition);
-        this.win.removeEventListener("scroll", this.reposition, true);
+        this.view.contentDOM.removeEventListener("focus", this.bindInputWindow, true);
+        this.listeners.abort();
         this.plugin.menus.delete(this);
       }
     };
-    module2.exports = { SnippetMenu: SnippetMenu2 };
+    module2.exports = { SnippetMenu: SnippetMenu2, activationCommands: activationCommands2 };
   }
 });
 
 // examples/常用片段示例.md
 var require__ = __commonJS({
   "examples/\u5E38\u7528\u7247\u6BB5\u793A\u4F8B.md"(exports2, module2) {
-    module2.exports = "| \u7D20\u6750\u522B\u540D | \u63D2\u5165\u5185\u5BB9 |\n| --- | --- |\n| \u5DEE\u96C6 | \\setminus |\n| matrix | \\begin{pmatrix}$0\\end{pmatrix} |\n\n# \u590D\u4E60\n- \u5206\u7EC4\u522B\u540D\uFF1A\uFF1B\u3001\u7B14\u8BB0\n\n> [!NOTE] \u590D\u4E60\u8981\u70B9\n> $0\n- \u522B\u540D\uFF1A\u56DE\u987E\n";
+    module2.exports = "| \u7D20\u6750\u522B\u540D | \u63D2\u5165\u5185\u5BB9 |\r\n| --- | --- |\r\n| \u5DEE\u96C6 | \\setminus |\r\n| matrix | \\begin{pmatrix}$0\\end{pmatrix} |\r\n\r\n# \u590D\u4E60\r\n- \u5206\u7EC4\u522B\u540D\uFF1A\uFF1B\u3001\u7B14\u8BB0\r\n\r\n> [!NOTE] \u590D\u4E60\u8981\u70B9\r\n> $0\r\n- \u522B\u540D\uFF1A\u56DE\u987E\r\n";
   }
 });
 
 // examples/Sample snippets.md
 var require_Sample_snippets = __commonJS({
   "examples/Sample snippets.md"(exports2, module2) {
-    module2.exports = "| Snippet alias | Insert text |\n| --- | --- |\n| difference | \\setminus |\n| matrix | \\begin{pmatrix}$0\\end{pmatrix} |\n\n# Review\n- Heading aliases: ;, notes\n\n> [!NOTE] Review notes\n> $0\n- Alias: recap\n";
+    module2.exports = "| Snippet alias | Insert text |\r\n| --- | --- |\r\n| difference | \\setminus |\r\n| matrix | \\begin{pmatrix}$0\\end{pmatrix} |\r\n\r\n# Review\r\n- Heading aliases: ;, notes\r\n\r\n> [!NOTE] Review notes\r\n> $0\r\n- Alias: recap\r\n";
   }
 });
 
@@ -863,7 +1019,10 @@ var require_settings = __commonJS({
       trigger: "//",
       browseTrigger: "///",
       aliasSeparator: "|",
-      confirmKey: "both"
+      confirmKey: "both",
+      characterTriggers: true,
+      deleteTagged: false,
+      confirmDelete: true
     };
     var SourcePicker = class extends FuzzySuggestModal {
       constructor(app, choose) {
@@ -1011,6 +1170,12 @@ var require_settings = __commonJS({
           (v) => v && (!/^#?[\p{L}\p{N}\p{M}_/-]+$/u.test(v) || /^#?\d+$/.test(v)) ? t2("\u8BF7\u8F93\u5165\u4E00\u4E2A\u6709\u6548\u7684\u6807\u7B7E", "Enter one valid tag.") : ""
         );
         heading("\u8F93\u5165\u4E0E\u786E\u8BA4", "Typing and selection");
+        new Setting(el).setName(t2("\u8F93\u5165\u5B57\u7B26\u65F6\u89E6\u53D1", "Open suggestions when typing triggers")).setDesc(t2(
+          "\u5173\u95ED\u540E\u53EA\u901A\u8FC7\u547D\u4EE4\u542F\u52A8\u3002\u5728\u300C\u8BBE\u7F6E \u2192 \u5FEB\u6377\u952E\u300D\u641C\u7D22 Note Snippets\uFF0C\u5206\u522B\u4E3A\u300C\u641C\u7D22\u7D20\u6750\u300D\u548C\u300C\u6D4F\u89C8\u7D20\u6750\u5206\u7EC4\u300D\u7ED1\u5B9A\u6309\u952E\u3002",
+          "Turn off for command-only activation. In Settings \u2192 Hotkeys, search Note Snippets to assign keys to Search snippets and Browse snippet headings."
+        )).addToggle((toggle) => toggle.setValue(p.settings.characterTriggers).onChange((value) => this.save("characterTriggers", value)));
+        new Setting(el).setName(t2("\u5141\u8BB8\u4ECE\u5E26\u6807\u7B7E\u7684\u6765\u6E90\u7B14\u8BB0\u5220\u9664", "Allow deletion from tagged sources")).setDesc(t2("\u9ED8\u8BA4\u53EA\u5141\u8BB8\u5220\u9664\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0\u4E2D\u7684\u6761\u76EE\u3002\u5F00\u542F\u540E\u4E5F\u53EF\u76F4\u63A5\u4FEE\u6539\u5E26\u6765\u6E90\u6807\u7B7E\u7684\u7B14\u8BB0\u3002", "By default only entries in the default note can be deleted. Enable to also edit tagged source notes.")).addToggle((b) => b.setValue(p.settings.deleteTagged).onChange((v) => this.save("deleteTagged", v)));
+        new Setting(el).setName(t2("\u5220\u9664\u7D20\u6750\u524D\u786E\u8BA4", "Confirm snippet deletion")).setDesc(t2("\u5019\u9009\u4E2D\u4F9D\u6B21\u6309 \u2192\u3001Delete\uFF0C\u6216\u70B9\u51FB\u884C\u5C3E\u5220\u9664\u6309\u94AE\u3002\u5F00\u542F\u540E\u518D\u6309 Enter \u786E\u8BA4\uFF0CEsc \u53D6\u6D88\u3002", "Press Right then Delete, or click the row\u2019s delete button. When enabled, press Enter to confirm or Escape to cancel.")).addToggle((b) => b.setValue(p.settings.confirmDelete).onChange((v) => this.save("confirmDelete", v)));
         const triggerError = (other) => (v) => !v || /\s/.test(v) || v === p.settings[other] ? t2(
           "\u4E24\u4E2A\u89E6\u53D1\u7B26\u987B\u4E0D\u540C\uFF0C\u4E14\u4E0D\u80FD\u5305\u542B\u7A7A\u767D",
           "Use two different, non-empty triggers without spaces."
@@ -1358,8 +1523,8 @@ var require_tutorial = __commonJS({
 // src/main.js
 var { Plugin, getAllTags } = require("obsidian");
 var { ViewPlugin } = require("@codemirror/view");
-var { indexNote, addToNote } = require_format();
-var { SnippetMenu } = require_menu();
+var { indexNote, addToNote, removeEntry } = require_format();
+var { SnippetMenu, activationCommands } = require_menu();
 var { SnippetSettings, defaults } = require_settings();
 var { PracticeModal } = require_tutorial();
 var { language, t } = require_language();
@@ -1423,6 +1588,23 @@ module.exports = class NoteSnippets extends Plugin {
     );
     this.register(() => this.sources.clear());
     workspace.onLayoutReady(() => void this.reloadIndex());
+    for (const [id, zh, en, key] of activationCommands) {
+      this.addCommand({
+        id,
+        name: t(zh, en),
+        checkCallback: (checking) => {
+          const leaf = workspace.activeLeaf;
+          if (!leaf) return false;
+          const menu = [...this.menus].find((m) => {
+            const node = m.canvasFrame ?? m.view.dom;
+            return leaf.containerEl.contains(node) && (m.focused || m.view === leaf.view.editor?.cm) && !m.view.state.readOnly && m.view.state.selection.main.empty;
+          });
+          if (!menu) return false;
+          if (!checking) menu.activate(key);
+          return true;
+        }
+      });
+    }
     this.addCommand({
       id: "start-tutorial",
       name: t("\u5F00\u59CB\u5165\u95E8\u7EC3\u4E60", "Start guided practice"),
@@ -1494,6 +1676,22 @@ module.exports = class NoteSnippets extends Plugin {
       files.filter((f) => this.isSource(f)).map((f) => this.refreshFile(f, void 0, false))
     );
     this.publishIndex();
+  }
+  canDelete(row) {
+    return row?.type === "entry" && this.sources.has(row.source) && (row.source.path === this.settings.source || this.settings.deleteTagged && this.isSource(row.source));
+  }
+  async deleteEntry(row) {
+    const file = row.source, record = this.sources.get(file);
+    const changed = () => Error(t("\u6765\u6E90\u7B14\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u7D20\u6750\u3002", "The source changed. Select the snippet again."));
+    if (!this.canDelete(row) || !record?.indexed?.entries.includes(row.entry)) throw changed();
+    try {
+      await this.app.vault.process(file, (text) => {
+        if (!this.canDelete(row) || text !== record.text || this.app.vault.getFileByPath(file.path) !== file) throw changed();
+        return removeEntry(text, row.entry);
+      });
+    } finally {
+      await this.refreshFile(file);
+    }
   }
   async saveEntry(row) {
     const file = this.app.vault.getFileByPath(this.settings.source);

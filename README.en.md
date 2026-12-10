@@ -45,3 +45,9 @@ Choose a default note to receive everything you save. To search other notes as w
 ## Development
 
 With Node.js 22 or newer, run `npm ci`, `npm test`, then `npm run build`. Test the three installation files in a separate vault. Markdown parsing lives in `src/format.js`, search in `src/search.js`, the editor menu in `src/menu.js`, and the guided practice in `src/tutorial.js`. Settings live in `src/settings.js` and vault events in `src/main.js`. [MIT license](LICENSE)
+
+## Canvas and hotkeys
+
+Edit a Canvas text card or Markdown file card to use the same triggers as in a note. In Settings → Hotkeys, search for Note Snippets and bind Search snippets or Browse snippet headings. Turn off Open suggestions when typing triggers in the plugin settings for command-only activation.
+
+Select a snippet and press Right then Delete, or click Delete at the end of its row. By default, press Enter or click Confirm deletion to remove it from the source note. Escape cancels. Settings can turn off confirmation or allow deletion from tagged notes in addition to the default note.

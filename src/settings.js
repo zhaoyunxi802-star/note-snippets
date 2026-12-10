@@ -16,6 +16,9 @@ const defaults = {
   browseTrigger: "///",
   aliasSeparator: "|",
   confirmKey: "both",
+  characterTriggers: true,
+  deleteTagged: false,
+  confirmDelete: true,
 };
 
 class SourcePicker extends FuzzySuggestModal {
@@ -197,6 +200,20 @@ class SnippetSettings extends PluginSettingTab {
     );
 
     heading("输入与确认", "Typing and selection");
+    new Setting(el)
+      .setName(t("输入字符时触发", "Open suggestions when typing triggers"))
+      .setDesc(t(
+        "关闭后只通过命令启动。在「设置 → 快捷键」搜索 Note Snippets，分别为「搜索素材」和「浏览素材分组」绑定按键。",
+        "Turn off for command-only activation. In Settings → Hotkeys, search Note Snippets to assign keys to Search snippets and Browse snippet headings.",
+      ))
+      .addToggle((toggle) => toggle.setValue(p.settings.characterTriggers)
+        .onChange((value) => this.save("characterTriggers", value)));
+    new Setting(el).setName(t("允许从带标签的来源笔记删除", "Allow deletion from tagged sources"))
+      .setDesc(t("默认只允许删除默认素材笔记中的条目。开启后也可直接修改带来源标签的笔记。", "By default only entries in the default note can be deleted. Enable to also edit tagged source notes."))
+      .addToggle(b => b.setValue(p.settings.deleteTagged).onChange(v => this.save("deleteTagged", v)));
+    new Setting(el).setName(t("删除素材前确认", "Confirm snippet deletion"))
+      .setDesc(t("候选中依次按 →、Delete，或点击行尾删除按钮。开启后再按 Enter 确认，Esc 取消。", "Press Right then Delete, or click the row’s delete button. When enabled, press Enter to confirm or Escape to cancel."))
+      .addToggle(b => b.setValue(p.settings.confirmDelete).onChange(v => this.save("confirmDelete", v)));
     const triggerError = (other) => (v) =>
       !v || /\s/.test(v) || v === p.settings[other]
         ? t(
