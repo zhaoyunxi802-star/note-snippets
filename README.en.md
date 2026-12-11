@@ -50,4 +50,12 @@ With Node.js 22 or newer, run `npm ci`, `npm test`, then `npm run build`. Test t
 
 Edit a Canvas text card or Markdown file card to use the same triggers as in a note. In Settings → Hotkeys, search for Note Snippets and bind Search snippets or Browse snippet headings. Turn off Open suggestions when typing triggers in the plugin settings for command-only activation.
 
-Select a snippet and press Right then Delete, or click Delete at the end of its row. By default, press Enter or click Confirm deletion to remove it from the source note. Escape cancels. Settings can turn off confirmation or allow deletion from tagged notes in addition to the default note.
+Select a snippet and press Right then Enter, or click Delete at the end of its row. Right selects the action and a single Enter deletes. By default the first click selects the delete action; another click or Enter confirms. Escape cancels. Settings can turn off confirmation or allow deletion from tagged notes in addition to the default note.
+
+Repeat alias/content pairs horizontally in a dictionary table. Each pair may have its own Math preview column. Empty aliases are searchable by content. Deletion affects the selected pair, and new entries fill empty groups first.
+
+## Edit saved snippets
+
+Choose Edit at the end of a result to change its heading, text or aliases. A blank destination moves to the top of the source note. Use 、 between aliases. An exact heading path or snippet body followed by the alias separator offers to append aliases; an empty alias clears them.
+
+Choose the compact editor to edit the path and Markdown in one field. Capture an editor selection from its context menu. Removing a heading keeps its entries at the top and promotes child headings unless you explicitly choose to delete its entire subtree.

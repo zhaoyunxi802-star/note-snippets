@@ -1,6 +1,8 @@
+const { editHeading, removeHeading } = require("./headings");
+const { EditSnippetModal } = require("./edit-modal");
 const { Plugin, getAllTags } = require("obsidian");
 const { ViewPlugin } = require("@codemirror/view");
-const { indexNote, addToNote, removeEntry } = require("./format");
+const { indexNote, addToNote, removeEntry, editEntry, setHeadingAliases, captureToNote } = require("./format");
 const { SnippetMenu, activationCommands } = require("./menu");
 const { SnippetSettings, defaults } = require("./settings");
 const { PracticeModal } = require("./tutorial");
@@ -29,6 +31,12 @@ module.exports = class NoteSnippets extends Plugin {
       ),
     );
     const { vault, metadataCache, workspace } = this.app;
+    this.registerEvent(workspace.on("editor-menu",(menu,editor)=>{
+      const selection=editor.getSelection();
+      if(!selection.trim())return;
+      menu.addItem(item=>item.setTitle(t("收录到素材笔记","Save selection to snippet note")).setIcon("bookmark-plus")
+        .onClick(()=>new EditSnippetModal(this,{capture:selection}).open()));
+    }));
     this.registerEvent(
       metadataCache.on(
         "changed",
@@ -164,23 +172,40 @@ module.exports = class NoteSnippets extends Plugin {
     this.publishIndex();
   }
   canDelete(row) {
-    return row?.type === "entry" && this.sources.has(row.source) &&
-      (row.source.path === this.settings.source ||
-        (this.settings.deleteTagged && this.isSource(row.source)));
+    return row?.type === "entry" && this.writable(row.source);
   }
-  async deleteEntry(row) {
+  writable(file) {
+    return this.sources.has(file) && (file.path === this.settings.source ||
+      (this.settings.deleteTagged && this.isSource(file)));
+  }
+  async changeSource(row, transform) {
     const file = row.source, record = this.sources.get(file);
     const changed = () => Error(t("来源笔记已变化，请重新选择素材。", "The source changed. Select the snippet again."));
-    if (!this.canDelete(row) || !record?.indexed?.entries.includes(row.entry)) throw changed();
+    const valid = row.heading ? record?.indexed?.headings.includes(row.heading) : record?.indexed?.entries.includes(row.entry);
+    if (!this.writable(file) || !valid) throw changed();
     try {
-      await this.app.vault.process(file, (text) => {
-        if (!this.canDelete(row) || text !== record.text ||
-            this.app.vault.getFileByPath(file.path) !== file) throw changed();
-        return removeEntry(text, row.entry);
+      await this.app.vault.process(file, text => {
+        if (!this.writable(file) || text !== record.text || this.app.vault.getFileByPath(file.path) !== file) throw changed();
+        return transform(text);
       });
-    } finally {
-      await this.refreshFile(file);
-    }
+    } finally { await this.refreshFile(file); }
+  }
+  deleteEntry(row) {
+    return this.changeSource(row, text=>removeEntry(text,row.entry));
+  }
+  deleteHeading(row,withContents) {
+    return this.changeSource(row,text=>removeHeading(text,row.heading,withContents));
+  }
+  async captureSelection(value) {
+    const file=this.app.vault.getFileByPath(this.settings.source);
+    if(!file)throw Error(t("请先选择默认素材笔记","Choose a default snippet note first"));
+    await this.app.vault.process(file,text=>captureToNote(text,value,language()));
+    await this.refreshFile(file);
+  }
+  editSnippet(row, values) {
+    return this.changeSource(row, text=>row.heading
+      ? values.path ? editHeading(text,row.heading,values.path,values.alias,language()) : setHeadingAliases(text,row.heading,values.alias.split("、").map(a=>a.trim()).filter(Boolean),language())
+      : editEntry(text,row.entry,values,language(),this.settings.sourceTag));
   }
   async saveEntry(row) {
     const file = this.app.vault.getFileByPath(this.settings.source);

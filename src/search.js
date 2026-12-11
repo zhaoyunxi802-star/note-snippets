@@ -52,7 +52,7 @@ function matchRank(fields, query) {
   return values.some((v) => v.includes(query)) ? 2 : 3;
 }
 
-function candidates(index, raw, browse, separator, source) {
+function candidates(index, raw, browse, separator, source, writable) {
   const shortcuts = source
     ? index.shortcuts.filter((s) => s.source === source)
     : index.shortcuts;
@@ -83,6 +83,20 @@ function candidates(index, raw, browse, separator, source) {
   const query = searchKey(q.term);
   let result = [];
   const direct = browse || initial || (shortcut && !q.term);
+  if (q.explicitAlias && writable) {
+    const exact = [];
+    for (const h of index.headings) {
+      if ((!source || h.source===source) && writable(h.source) &&
+          scopeKey(h.path)===scopeKey([...q.path,q.term]))
+        exact.push({type:"alias", heading:h, source:h.source, alias:q.alias, label:h.name});
+    }
+    for (const e of index.entries) {
+      if ((!source || e.source===source) && writable(e.source) &&
+          scopeKey(e.path)===key && sameName(e.body,q.term))
+        exact.push({type:"alias", entry:e, source:e.source, alias:q.alias, label:e.body});
+    }
+    if (exact.length) return exact;
+  }
   if (browse || (!initial && !q.explicitAlias)) {
     for (const h of index.headings) {
       if (source && h.source !== source) continue;
@@ -92,7 +106,7 @@ function candidates(index, raw, browse, separator, source) {
       if (rank < 3)
         result.push({
           type: "heading",
-          label: h.name,
+          heading: h, label: h.name,
           path: h.path,
           source: h.source,
           rank,
@@ -103,7 +117,7 @@ function candidates(index, raw, browse, separator, source) {
   for (const e of entries) {
     if (source && e.source !== source) continue;
     if (direct ? scopeKey(e.path) !== key : !under(e.path)) continue;
-    const rank = matchRank([e.alias, e.body], query);
+    const rank = matchRank([e.alias, ...(e.alias || "").split("、"), e.body], query);
     if (rank < 3)
       result.push({
         type: "entry",

@@ -19,6 +19,7 @@ const defaults = {
   characterTriggers: true,
   deleteTagged: false,
   confirmDelete: true,
+  compactEditor: false,
 };
 
 class SourcePicker extends FuzzySuggestModal {
@@ -208,12 +209,19 @@ class SnippetSettings extends PluginSettingTab {
       ))
       .addToggle((toggle) => toggle.setValue(p.settings.characterTriggers)
         .onChange((value) => this.save("characterTriggers", value)));
-    new Setting(el).setName(t("允许从带标签的来源笔记删除", "Allow deletion from tagged sources"))
-      .setDesc(t("默认只允许删除默认素材笔记中的条目。开启后也可直接修改带来源标签的笔记。", "By default only entries in the default note can be deleted. Enable to also edit tagged source notes."))
+    new Setting(el).setName(t("允许修改带标签的来源笔记", "Allow changes to tagged sources"))
+      .setDesc(t("默认只修改默认素材笔记。开启后，带来源标签的笔记也可添加别名、修改、移动和删除素材。", "Allow alias changes, edits, moves and deletions in tagged sources as well as the default note."))
       .addToggle(b => b.setValue(p.settings.deleteTagged).onChange(v => this.save("deleteTagged", v)));
     new Setting(el).setName(t("删除素材前确认", "Confirm snippet deletion"))
-      .setDesc(t("候选中依次按 →、Delete，或点击行尾删除按钮。开启后再按 Enter 确认，Esc 取消。", "Press Right then Delete, or click the row’s delete button. When enabled, press Enter to confirm or Escape to cancel."))
+      .setDesc(t("→ 选中删除，Enter 一次确认；← 或 Esc 返回。开启此选项时，鼠标首次点击也只选中删除，再点击或按 Enter 确认。", "Right selects Delete. Enter confirms once; Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms."))
       .addToggle(b => b.setValue(p.settings.confirmDelete).onChange(v => this.save("confirmDelete", v)));
+    new Setting(el).setName(t("修改已收录的素材","Edit saved snippets")).setDesc(
+      t("输入完整路径和分隔符来添加别名，例如 ","Append an alias using the full path and separator, e.g. ") +
+      p.settings.trigger + "字母" + p.settings.aliasSeparator + "；" +
+      t("。候选行尾点「编辑」即可移动或修改，多个别名用顿号分隔。"," . Use Edit at the end of a result. Separate multiple aliases with 、."));
+    new Setting(el).setName(t("精简编辑窗口","Compact editor"))
+      .setDesc(t("在同一文本框编辑分组路径、素材原文和别名。","Edit the path, content and aliases in one text field."))
+      .addToggle(b=>b.setValue(p.settings.compactEditor).onChange(v=>this.save("compactEditor",v)));
     const triggerError = (other) => (v) =>
       !v || /\s/.test(v) || v === p.settings[other]
         ? t(

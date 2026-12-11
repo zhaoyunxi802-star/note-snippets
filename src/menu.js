@@ -1,3 +1,4 @@
+const { EditSnippetModal, DeleteHeadingModal } = require("./edit-modal");
 const { Notice, MarkdownRenderer, Component, Keymap } = require("obsidian");
 
 const { candidates } = require("./search");
@@ -156,6 +157,7 @@ class SnippetMenu {
         this.browse,
         this.plugin.settings.aliasSeparator,
         this.scope?.source,
+        this.plugin.writable?.bind(this.plugin),
       );
       this.draw();
     }
@@ -179,7 +181,8 @@ class SnippetMenu {
         const row = e.target.closest("[data-index]");
         if (row) {
           const index = Number(row.dataset.index);
-          if (e.target.closest(".note-snippets-delete")) {
+          const action = e.target.closest("button[data-action]")?.dataset.action;
+          if (action) {
             if (this.selected !== index) {
               this.resetDelete();
               this.popup.children[this.selected]?.classList.remove("is-selected");
@@ -188,7 +191,7 @@ class SnippetMenu {
               row.classList.add("is-selected");
               row.setAttribute("aria-selected", "true");
             }
-            void this.requestDelete(this.rows[index]);
+            void this.runAction(this.rows[index],action);
             return;
           }
           this.resetDelete();
@@ -260,41 +263,60 @@ class SnippetMenu {
         item.setAttribute("aria-label", row.body);
         item.append(preview);
         this.observer.observe(preview);
-        if (this.plugin.canDelete?.(row)) {
-          const button = item.ownerDocument.createElement("button");
-          button.type = "button";
-          button.className = "note-snippets-delete";
-          button.tabIndex = -1;
-          button.textContent = t("删除", "Delete");
-          button.title = t("从来源笔记删除", "Delete from source") + " · " + row.source.path + " (→ Delete)";
-          item.append(button);
-        }
-      } else
-        item.textContent =
-          row.type === "heading"
-            ? "▸ " + row.label
-            : t("存入素材笔记", "Save to default note");
+      } else {
+        item.textContent = row.type === "heading" ? "▸ " + row.label :
+          row.type === "alias" ? (row.alias ? t("添加别名","Add alias") : t("清除别名","Clear aliases")) +
+          " · " + row.label + (row.alias ? " → " + row.alias : "") + " · " + row.source.path :
+          t("存入素材笔记", "Save to default note");
+      }
+      const actions = this.plugin.canDelete?.(row) ? ["delete","edit"] :
+        row.type==="heading" && row.heading && this.plugin.writable?.(row.source) ? ["delete","edit"] : [];
+      for (const action of actions) {
+        const button = item.ownerDocument.createElement("button");
+        button.type="button"; button.tabIndex=-1;button.dataset.action=action;
+        button.className="note-snippets-delete";
+        button.setAttribute("aria-label",this.actionLabel(action));
+          button.textContent=this.actionLabel(action);
+        button.title=button.textContent+" · "+row.source.path;
+        item.append(button);
+      }
     });
     this.rendered = Math.min(this.rows.length, end);
   }
-  setDeleteAction(row, confirming) {
-    const button = this.popup?.children[this.selected]?.querySelector(".note-snippets-delete");
-    if (!button) return;
-    this.deleteAction = { row, confirming, button };
+  actionLabel(action) {
+    return action==="delete" ? t("删除","Delete") : t("编辑","Edit");
+  }
+  selectAction(row, button) {
+    this.resetDelete();
+    if(!button)return;
+    const action=button.dataset.action;
+    this.deleteAction={row,button,action};
     button.classList.add("is-armed");
-    button.textContent = confirming ? t("确认删除 ↵", "Confirm deletion ↵") : t("删除 · Delete", "Delete · Del");
+    button.textContent=(action==="delete" ? t("确认删除","Confirm deletion") : this.actionLabel(action)) + " ↵";
   }
   resetDelete() {
-    if (!this.deleteAction) return;
-    this.deleteAction.button.classList.remove("is-armed");
-    this.deleteAction.button.textContent = t("删除", "Delete");
-    this.deleteAction = null;
+    if(!this.deleteAction)return;
+    const {button,action}=this.deleteAction;
+    button.classList.remove("is-armed");button.setAttribute("aria-label",this.actionLabel(action));
+          button.textContent=this.actionLabel(action);
+    this.deleteAction=null;
+  }
+  runAction(row,action) {
+    if(action==="delete" && !row.heading)return this.requestDelete(row);
+    if(!this.plugin.writable(row.source))return;
+    const {from,head}=this, doc=this.view.state.doc;
+    this.close();
+    const ModalClass=action==="delete" ? DeleteHeadingModal : EditSnippetModal;
+    new ModalClass(this.plugin,row,()=>{
+      if(this.view.dom.isConnected && this.view.state.doc===doc && this.head===head)
+        this.replace(from,head,"");
+    }).open();
   }
   async requestDelete(row) {
     if (this.deleting || !this.plugin.canDelete?.(row)) return;
     if (this.plugin.settings.confirmDelete &&
-        !(this.deleteAction?.row === row && this.deleteAction.confirming)) {
-      this.setDeleteAction(row, true);
+        (this.deleteAction?.row !== row || this.deleteAction.action !== "delete")) {
+      this.selectAction(row,this.popup.children[this.selected].querySelector('[data-action="delete"]'));
       return;
     }
     this.resetDelete();
@@ -361,6 +383,19 @@ class SnippetMenu {
       this.refresh();
       return;
     }
+    if (row.type==="alias") {
+      if(this.saving)return;
+      this.saving=true;
+      const raw=this.query();
+      try {
+        const aliases=row.heading ? row.heading.aliases : row.entry.alias.split("、");
+        const alias=row.alias ? [...new Set([...aliases,...row.alias.split("、")].map(s=>s.trim()).filter(Boolean))].join("、") : "";
+        await this.plugin.editSnippet(row,{alias,term:row.entry?.body,path:row.entry?.path});
+        if(this.from===from && this.head===head && this.query()===raw){this.close();this.replace(from,head,"")}
+        new Notice(t("别名已更新","Aliases updated"));
+      } catch(e){new Notice(e.message)} finally {this.saving=false}
+      return;
+    }
     let body = row.body;
     if (row.type === "add") {
       if (this.saving) return;
@@ -401,9 +436,10 @@ class SnippetMenu {
     this.replace(from, this.head, this.plugin.settings[key]);
     this.open(from);
   }
-  canvasBinding(event) {
-    if (!this.canvasFrame || !this.view.state.selection.main.empty) return;
-    // Obsidian's global shortcut dispatch does not reach Canvas's inner document.
+  activationBinding(event) {
+    if ((!this.canvasFrame && this.from === null) || !this.plugin.manifest ||
+        !this.view.state.selection.main.empty) return;
+    // Canvas handles the binding here. A note may receive the same keydown after the global command already opened the menu.
     const modifiers = Keymap.getModifiers(event);
     const manager = this.plugin.app.hotkeyManager;
     for (const [id, , , key] of activationCommands) {
@@ -431,10 +467,10 @@ class SnippetMenu {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
-    const activation = this.canvasBinding(e);
+    const activation = this.activationBinding(e);
     if (activation) {
       eat();
-      if (!e.repeat) this.activate(activation);
+      if (!e.repeat && this.query() !== this.plugin.settings[activation]) this.activate(activation);
       return;
     }
     const modified = e.ctrlKey || e.altKey || e.metaKey;
@@ -442,20 +478,26 @@ class SnippetMenu {
       this.refresh();
       if (this.from !== null && !modified) {
         const row = this.rows[this.selected];
-        if (e.key === "ArrowRight" && !e.shiftKey) {
+        if (e.key === "Enter" && (e.repeat || this.deleting)) {
           eat();
-          if (!this.deleteAction && this.plugin.canDelete?.(row)) this.setDeleteAction(row, false);
+          return;
+        }
+        if (["ArrowRight","ArrowLeft"].includes(e.key) && !e.shiftKey) {
+          eat();
+          const buttons=Array.from(this.popup.children[this.selected]?.querySelectorAll("button[data-action]") || []);
+          const at=buttons.indexOf(this.deleteAction?.button);
+          const next=e.key==="ArrowRight" ? Math.min(at+1,buttons.length-1) : at-1;
+          this.selectAction(row,buttons[next]);
           return;
         }
         if (this.deleteAction) {
-          const confirming = this.deleteAction.confirming;
-          if (e.key === "Delete" || (confirming && e.key === "Enter")) {
+          if (e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") {
             eat();
-            if (!e.repeat && (!confirming || e.key === "Enter")) void this.requestDelete(row);
+            if (e.key === "Enter" && !e.repeat) void this.runAction(row,this.deleteAction.action);
             return;
           }
           this.resetDelete();
-          if (["Escape", "ArrowLeft", "Enter", " "].includes(e.key)) { eat(); return; }
+          if (["Escape", "ArrowLeft", " "].includes(e.key)) { eat(); return; }
         }
         if (!e.shiftKey && (e.key === "ArrowLeft" || e.key === "Delete")) {
           eat();
