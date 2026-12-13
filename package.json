@@ -1,6 +1,6 @@
 {
   "name": "note-snippets",
-  "version": "1.2.7",
+  "version": "1.3.0-beta.5",
   "private": true,
   "description": "Search and insert reusable snippets from Markdown notes in Obsidian.",
   "author": "zhaoyunxi802-star",

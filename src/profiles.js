@@ -1,0 +1,400 @@
+const { fold, starts } = require("./triggers");
+const { candidates } = require("./search");
+const { scopeKey, searchKey } = require("./format");
+
+const baseKeys = {
+  toggle: "Tab",
+  next: "",
+  prev: "",
+  accept: "",
+  edit: "",
+  back: "",
+  open: "",
+  direct: "123456789",
+};
+const builtin = ["search", "browse"];
+function profiles(s) {
+  if (s.advanced === false)
+    return [
+      {
+        id: "search",
+        source: "all",
+        mode: "search",
+        sort: "original",
+        trigger: s.trigger,
+      },
+      {
+        id: "browse",
+        source: "all",
+        mode: "search",
+        sort: "original",
+        trigger: s.browseTrigger,
+      },
+    ];
+  return [
+    {
+      id: "search",
+      source: "all",
+      sort: "smart",
+      mode: "search",
+      ...s.primary,
+      trigger: s.trigger,
+    },
+    {
+      id: "browse",
+      source: "all",
+      sort: "original",
+      mode: "search",
+      ...s.browser,
+      trigger: s.browseTrigger,
+    },
+    ...(s.profiles || []).filter((p) => p.enabled !== false),
+  ];
+}
+function keysFor(s, p) {
+  return { ...baseKeys, ...s.keys, ...p?.keys };
+}
+function keyError(keys) {
+  const all = Object.entries(keys)
+    .filter(([k, v]) => k !== "direct" && v)
+    .map(([, v]) => v.toLowerCase())
+    .concat(Array.from(keys.direct.toLowerCase()));
+  if (
+    all.some((k) => k !== "tab" && !/^\S$/u.test(k)) ||
+    keys.direct.length > 26
+  )
+    return "invalid";
+  if (new Set(all).size !== all.length) return "duplicate";
+}
+function triggerConflict(s, p) {
+  if (!p.trigger) return false;
+  const key = fold(p.trigger, !!s.dualTriggers);
+  const existing = [
+    s.trigger,
+    s.browseTrigger,
+    s.localTrigger,
+    ...(s.profiles || []).filter((o) => o.id !== p.id).map((o) => o.trigger),
+  ];
+  return existing.some(
+    (other) => other && fold(other, !!s.dualTriggers) === key,
+  );
+}
+function detect(list, raw, dual = false) {
+  let best;
+  for (const p of list)
+    if (
+      p.trigger &&
+      (!best || best.trigger.length < p.trigger.length) &&
+      starts(raw, p.trigger, dual)
+    )
+      best = p;
+  return best;
+}
+// Opaque keys avoid keeping a second copy of the user's Markdown in usage history.
+function fingerprint(text) {
+  let a = 2166136261,
+    b = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const n = text.charCodeAt(i);
+    a = Math.imul(a ^ n, 16777619);
+    b = Math.imul(b ^ n, 0x5bd1e995);
+  }
+  return (a >>> 0).toString(36) + "." + (b >>> 0).toString(36);
+}
+function entryKey(e) {
+  return e.localId
+    ? "L:" + e.localId
+    : "F:" +
+        e.source.path +
+        "\n" +
+        fingerprint(JSON.stringify([e.path, e.body]));
+}
+function library(data = {}) {
+  const notes = { ...data.notes },
+    usage = { ...data.usage };
+  // Old text cards stored separate lists. Merge in memory once on load,
+  // preserving IDs (including distinct entries with the same body) and history.
+  for (const dict of [notes, usage]) {
+    for (const key of Object.keys(dict)) {
+      const board = /^(N:.*\.canvas)#card:[^/]+$/i.exec(key)?.[1];
+      if (!board) continue;
+      if (dict === notes) {
+        notes[board] = [...(notes[board] || []), ...notes[key]];
+      } else {
+        const history = { ...usage[board] };
+        for (const [id, stats] of Object.entries(usage[key])) {
+          const prev = history[id];
+          history[id] = {
+            n: (prev?.n || 0) + stats.n,
+            time: Math.max(prev?.time || 0, stats.time),
+          };
+        }
+        usage[board] = history;
+      }
+      delete dict[key];
+    }
+  }
+  return { notes, usage };
+}
+function noteKey(path) {
+  return "N:" + path;
+}
+function localEntries(lib, path) {
+  if (!path) return [];
+  return (lib.notes[noteKey(path)] || []).map((v) => ({
+    ...v,
+    path: [],
+    source: {
+      path,
+      ...(/\.canvas$/i.test(path) ? { canvas: { path } } : {}),
+    },
+    key: "L:" + v.localId,
+  }));
+}
+function localValue(data, id) {
+  return {
+    body: data.term,
+    alias: data.alias || "",
+    mathPreview: data.mathPreview || "",
+    localId: id,
+  };
+}
+function trimMap(list, limit) {
+  const names = Object.keys(list);
+  if (names.length > limit)
+    for (const k of names
+      .sort((a, b) => list[b].time - list[a].time)
+      .slice(limit))
+      delete list[k];
+}
+function recordUse(lib, key, path, now = Date.now()) {
+  if (!key) return;
+  const add = (bucket, limit) => {
+    const h = (lib.usage[bucket] ??= {});
+    const m = (h[key] ??= { n: 0, time: 0 });
+    m.n++;
+    m.time = now;
+    trimMap(h, limit);
+  };
+  if (path) add(noteKey(path), 160);
+  if (!key.startsWith("L:")) add("global", 1600);
+}
+function forget(lib, key) {
+  for (const h of Object.values(lib.usage)) delete h[key];
+}
+function relocate(lib, s, oldPath, next) {
+  let changed = false;
+  const change = (path) =>
+    path === oldPath || path.startsWith(oldPath + "/")
+      ? next == null
+        ? null
+        : next + path.slice(oldPath.length)
+      : path;
+  const move = (obj, key, to) => {
+    if (key === to) return;
+    changed = true;
+    if (to !== null) obj[to] = obj[key];
+    delete obj[key];
+  };
+  for (const dict of [lib.notes, lib.usage]) {
+    for (const k of Object.keys(dict)) {
+      if (!k.startsWith("N:")) continue;
+      const path = change(k.slice(2));
+      move(dict, k, path === null ? null : noteKey(path));
+    }
+  }
+  function keyPath(k) {
+    if (!k?.startsWith("F:")) return k;
+    const i = k.indexOf("\n"),
+      path = change(k.slice(2, i));
+    return path === null ? null : "F:" + path + k.slice(i);
+  }
+  for (const h of Object.values(lib.usage))
+    for (const k of Object.keys(h)) move(h, k, keyPath(k));
+  for (const p of [s.primary, s.browser, ...(s.profiles || [])].filter(
+    Boolean,
+  )) {
+    if (p.file && next != null && p.file !== change(p.file)) {
+      p.file = change(p.file);
+      changed = true;
+    }
+    if (p.slots)
+      p.slots = p.slots.map((k) => {
+        const key = keyPath(k);
+        if (k !== key) changed = true;
+        return key;
+      });
+  }
+  return changed;
+}
+function sourceIndex(index, local, p, s) {
+  const file = p.source === "default" ? s.source : p.file;
+  if (p.source === "local")
+    return { entries: local, headings: [], shortcuts: [] };
+  if (p.source === "all" || !p.source)
+    return local.length
+      ? { ...index, entries: [...local, ...index.entries] }
+      : index;
+  if (p.source === "group" && !p.group)
+    return { entries: [], headings: [], shortcuts: [] };
+  const group =
+    p.source === "group"
+      ? p.group
+          ?.split("/")
+          .map((x) => x.trim())
+          .filter(Boolean)
+      : [];
+  const accept = (e) =>
+    e.source.path === file &&
+    (!group.length ||
+      scopeKey(e.path.slice(0, group.length)) === scopeKey(group));
+  return {
+    entries: index.entries.filter(accept),
+    headings: index.headings.filter(accept),
+    shortcuts: index.shortcuts.filter(accept),
+  };
+}
+function asRow(entry, rank = 0) {
+  return {
+    type: "entry",
+    entry,
+    label: entry.body,
+    body: entry.body,
+    mathPreview: entry.mathPreview,
+    source: entry.source,
+    rank,
+  };
+}
+function rankRows(rows, p, lib, path, raw, now = Date.now()) {
+  const local = lib.usage[noteKey(path)] || {},
+    global = lib.usage.global || {};
+  const query = searchKey(raw),
+    mode = p.sort;
+  const score = (m) =>
+    m ? Math.log2(1 + m.n) + 1 / (1 + Math.max(0, now - m.time) / 86400000) : 0;
+  const decorated = rows.map((row, i) => {
+    const e = row.entry;
+    const id = e?.key,
+      a = local[id],
+      b = global[id];
+    const value =
+      mode === "recent"
+        ? Math.max(a?.time || 0, b?.time || 0)
+        : mode === "frequent"
+          ? b?.n || a?.n || 0
+          : mode === "smart"
+            ? score(a) * 3 + score(b) + (e?.localId ? 2 : 0)
+            : 0;
+    const exact =
+      query && e?.alias?.split("、").some((v) => searchKey(v.trim()) === query);
+    return { row, i, value, rank: exact ? -1 : (row.rank ?? 0) };
+  });
+  return decorated
+    .sort((a, b) => a.rank - b.rank || b.value - a.value || a.i - b.i)
+    .map((x) => x.row);
+}
+function findRows(plugin, p, owner, raw, scope, browse = false) {
+  const path = typeof owner === "string" ? owner : owner?.path;
+  const s = plugin.settings,
+    lib = plugin.library;
+  if (!lib || s.advanced === false)
+    return candidates(
+      plugin.index,
+      raw,
+      browse,
+      s.aliasSeparator,
+      scope,
+      plugin.writable?.bind(plugin),
+    );
+  if (p.id === "localSave") {
+    const sep = s.aliasSeparator;
+    let split = -1,
+      wiki = false;
+    for (let i = 0; i < raw.length; i++) {
+      if (raw.startsWith("[[", i)) wiki = true;
+      if (raw.startsWith("]]", i)) wiki = false;
+      if (!wiki && raw[i - 1] !== "\\" && raw.startsWith(sep, i)) {
+        split = i;
+        break;
+      }
+    }
+    const term = (split < 0 ? raw : raw.slice(0, split)).trim();
+    return term && path
+      ? [
+          {
+            type: "add",
+            local: true,
+            term,
+            alias: split < 0 ? "" : raw.slice(split + sep.length).trim(),
+            path: [],
+          },
+        ]
+      : [];
+  }
+  // A Markdown card also sees its own note. New captures belong to the board.
+  const local = localEntries(lib, path);
+  if (owner?.canvas && owner.note?.path && owner.note.path !== path)
+    local.push(...localEntries(lib, owner.note.path));
+  const idx = sourceIndex(plugin.index, local, p, s);
+  const initial = !raw.trim() && !browse;
+  const ordinary = builtin.includes(p.id);
+  let rows;
+  if (p.sort === "fixed") {
+    const entries = new Map(idx.entries.map((e) => [e.key, e]));
+    const counts = new Map();
+    for (const e of idx.entries)
+      counts.set(e.key, (counts.get(e.key) || 0) + 1);
+    const q = searchKey(raw);
+    rows = [];
+    (p.slots || []).forEach((key, i) => {
+      const e = entries.get(key);
+      if (
+        !e ||
+        counts.get(key) !== 1 ||
+        (q && !searchKey(e.alias + " " + e.body).includes(q))
+      )
+        return;
+      rows.push({ ...asRow(e), slot: i });
+    });
+  } else if (initial && !ordinary) {
+    rows = idx.entries.map((e) => asRow(e));
+  } else if (initial && p.sort === "smart") {
+    const used = lib.usage[noteKey(path)] || {};
+    rows = idx.entries
+      .filter((e) => !e.path.length || used[e.key])
+      .map((e) => asRow(e));
+  } else {
+    rows = candidates(
+      idx,
+      raw,
+      browse,
+      s.aliasSeparator,
+      scope,
+      ordinary ? plugin.writable.bind(plugin) : undefined,
+    );
+    if (!ordinary) rows = rows.filter((r) => r.type !== "add");
+  }
+  if (p.sort !== "fixed" && p.sort !== "original" && rows.length > 1)
+    rows = rankRows(rows, p, lib, path, raw);
+  return p.limit ? rows.slice(0, p.limit) : rows;
+}
+module.exports = {
+  baseKeys,
+  builtin,
+  profiles,
+  keysFor,
+  keyError,
+  triggerConflict,
+  detect,
+  entryKey,
+  library,
+  noteKey,
+  localEntries,
+  localValue,
+  recordUse,
+  relocate,
+  forget,
+  sourceIndex,
+  rankRows,
+  findRows,
+};

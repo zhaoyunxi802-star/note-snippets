@@ -5,23 +5,17 @@ const {
   Notice,
   normalizePath,
 } = require("obsidian");
+const { Platform } = require("obsidian");
+const { label, listCommands, openHotkeys } = require("./hotkeys");
+const { shell, home, section, button, keys, icon } = require("./settings-view");
 const { language, t } = require("./language");
 const exampleZh = require("../examples/常用片段示例.md");
 const exampleEn = require("../examples/Sample snippets.md");
 
-const defaults = {
-  source: "",
-  sourceTag: "#tp",
-  trigger: "//",
-  browseTrigger: "///",
-  aliasSeparator: "|",
-  confirmKey: "both",
-  characterTriggers: true,
-  deleteTagged: false,
-  confirmDelete: true,
-  compactEditor: false,
-};
-
+const { profileSettings } = require("./profile-ui");
+const { defaults, validTriggers } = require("./config");
+const { example } = require("./triggers");
+const manager = require("./manager");
 class SourcePicker extends FuzzySuggestModal {
   constructor(app, choose) {
     super(app);
@@ -45,15 +39,20 @@ class SnippetSettings extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
+    this.page = "home";
   }
   async save(key, value) {
     const p = this.plugin;
     if (p.settings[key] === value) return;
     p.settings[key] = value;
-    await p.saveData(p.settings);
+    await p.persist();
     if (key === "source" || key === "sourceTag") await p.reloadIndex();
     else for (const menu of p.menus) menu.close();
-    this.drawGuide();
+    if (this.page === "source" && this.summary?.isConnected) {
+      this.drawGuide();
+      this.sourceInfo();
+    }
+    if (this.page === "typing") this.keyHints();
   }
   async createSample() {
     if (this.creating) return;
@@ -72,10 +71,13 @@ class SnippetSettings extends PluginSettingTab {
       this.display();
       new Notice(
         t(
-          "已选用示例。打开另一篇笔记，输入 ",
-          "Sample selected. In another note, type ",
+          "已选用示例。打开另一篇笔记，",
+          "Sample selected. In another note, ",
         ) +
-          this.plugin.settings.trigger +
+          (this.plugin.settings.characterTriggers &&
+          this.plugin.settings.trigger
+            ? t("输入 ", "type ") + this.plugin.settings.trigger
+            : t("运行「搜索素材」后输入 ", "run Search snippets and type ")) +
           "matrix",
       );
     } catch (e) {
@@ -85,10 +87,11 @@ class SnippetSettings extends PluginSettingTab {
     }
   }
   textField(key, name, description, validate) {
-    const setting = new Setting(this.containerEl)
-      .setName(name)
-      .setDesc(description);
+    const setting = new Setting(this.pane).setName(name).setDesc(description);
+    setting.settingEl.dataset.option = key;
     setting.addText((input) => {
+      if (key === "trigger" || key === "browseTrigger")
+        input.setPlaceholder(t("留空仅用命令", "Command only"));
       input.setValue(this.plugin.settings[key]);
       input.inputEl.addEventListener("change", async () => {
         const value = input.getValue().trim();
@@ -105,47 +108,57 @@ class SnippetSettings extends PluginSettingTab {
       });
     });
   }
-  display() {
-    const el = this.containerEl;
-    el.empty();
-    const p = this.plugin;
-    const heading = (zh, en) => new Setting(el).setName(t(zh, en)).setHeading();
-    heading("开始使用", "Get started");
-    new Setting(el)
-      .setName(t("入门练习", "Guided practice"))
-      .setDesc(
-        t(
-          "在临时素材笔记里练习插入公式、给素材取名、建立分组和修改确认键。",
-          "Insert a formula, give it an alias, organize a group and try a different confirmation key in a temporary practice note.",
-        ),
-      )
-      .addButton((b) =>
-        b
-          .setCta()
-          .setButtonText(t("开始练习", "Start practice"))
-          .onClick(() => p.openPractice()),
-      );
-    new Setting(el)
-      .setName(t("用示例建立素材笔记", "Start with a sample note"))
-      .setDesc(
-        t(
-          "新建一篇含公式和复习框的笔记，并把它设为新素材的保存位置。在另一篇笔记输入 ",
-          "Create a note with formulas and a review callout and use it as the destination for new saves. In another note, type ",
-        ) +
-          p.settings.trigger +
-          "matrix" +
-          t(
-            "，确认后可直接填写矩阵。",
-            " and accept to start filling in a matrix.",
-          ),
-      )
-      .addButton((b) =>
-        b
-          .setButtonText(t("创建并选用示例", "Create and select sample"))
-          .onClick(() => this.createSample()),
-      );
 
-    heading("素材来源", "Snippet sources");
+  show(id) {
+    this.page = id;
+    this.display();
+    this.containerEl.scrollTop = 0;
+    this.containerEl
+      .querySelector('[aria-current="page"]')
+      ?.focus({ preventScroll: true });
+  }
+  display() {
+    const host = this.containerEl;
+    host.empty();
+    const el = (this.pane = shell(this, host));
+    this.guide = null;
+    if (this.page === "home") {
+      manager.welcome(this, el);
+      home(this, el, t(exampleZh, exampleEn));
+      manager.configPanel(this, el);
+    }
+    this.summary = null;
+    if (this.page === "source") manager.draw(this, el);
+    if (this.page === "advanced") this.drawAdvanced(el);
+    if (this.page === "typing") this.drawTyping(el);
+  }
+  sourceInfo() {
+    const p = this.plugin;
+    this.summary.empty();
+    const n = p.sources.size;
+    this.summary.createSpan({
+      text:
+        t("已连接 ", "Connected ") +
+        n +
+        t(" 篇笔记，共 ", " notes with ") +
+        p.index.entries.length +
+        t(" 条通用素材", " snippets"),
+    });
+    if (n) {
+      const list = this.summary.createEl("details", { cls: "ns-sources-list" });
+      list.createEl("summary", { text: t("查看笔记", "View sources") });
+      for (const f of p.sources.keys()) list.createEl("div", { text: f.path });
+    }
+  }
+  drawSources(el) {
+    const p = this.plugin;
+    section(
+      el,
+      t("通用素材", "Shared snippets"),
+      t("在所有笔记中都能调用", "Available across this vault"),
+    );
+    this.summary = el.createDiv({ cls: "ns-source-summary" });
+    this.sourceInfo();
     let pathBox;
     const choose = async (value) => {
       let path = normalizePath(value.trim().replace(/\\/g, "/"));
@@ -168,8 +181,8 @@ class SnippetSettings extends PluginSettingTab {
       .setName(t("默认素材笔记", "Default note"))
       .setDesc(
         t(
-          "所有新收录的素材都写入这里。可输入子文件夹路径，或从列表中选择。",
-          "New snippets are saved here. Enter a vault-relative path or choose a note.",
+          "通用素材默认存到这里，支持子文件夹路径。",
+          "Enter a vault path or choose a note for shared snippets.",
         ),
       )
       .addText((input) => {
@@ -187,12 +200,15 @@ class SnippetSettings extends PluginSettingTab {
           .setButtonText(t("选择笔记", "Choose note"))
           .onClick(() => new SourcePicker(this.app, choose).open()),
       );
+  }
+  tagSettings(el) {
+    const p = this.plugin;
     this.textField(
       "sourceTag",
       t("来源标签", "Source tag"),
       t(
-        "也搜索含此标签的其他笔记。精确匹配正文标签和 tags 属性；留空时只搜默认素材笔记。",
-        "Also search notes with this exact inline or frontmatter tag. Leave blank to use only the default note.",
+        "与白名单合并使用。留空后不按标签搜索。",
+        "Include this exact inline or property tag in mixed mode. Leave blank to ignore tags.",
       ),
       (v) =>
         v && (!/^#?[\p{L}\p{N}\p{M}_/-]+$/u.test(v) || /^#?\d+$/.test(v))
@@ -200,52 +216,198 @@ class SnippetSettings extends PluginSettingTab {
           : "",
     );
 
-    heading("输入与确认", "Typing and selection");
+    new Setting(el)
+      .setName(t("允许编辑标签来源", "Allow changes to tagged sources"))
+      .setDesc(
+        t(
+          "关闭时仅可从这些笔记取用素材。开启后可修改和删除。",
+          "Allow alias changes, edits, moves and deletions in tagged sources as well as the default note.",
+        ),
+      )
+      .addToggle((b) =>
+        b
+          .setValue(p.settings.deleteTagged)
+          .onChange((v) => this.save("deleteTagged", v)),
+      );
+  }
+  examples(el) {
+    section(el, t("格式与示例", "Examples"));
+    this.guide = el.createEl("details", { cls: "ns-details" });
+    this.drawGuide();
+    const example = el.createEl("details", { cls: "ns-details" });
+    example.createEl("summary", {
+      text: t("新建示例素材笔记", "Create a sample note"),
+    });
+    new Setting(example)
+      .setName(t("新建并设为默认笔记", "Create and use as default"))
+      .setDesc(
+        t(
+          "含矩阵和复习框。会切换默认来源，原笔记保留。",
+          "Includes a matrix and review callout. Replaces your default source without changing the old note.",
+        ),
+      )
+      .addButton((b) =>
+        b
+          .setButtonText(t("创建并选用", "Create and select"))
+          .onClick(() => this.createSample()),
+      );
+  }
+  keyHints() {
+    const s = this.plugin.settings,
+      wrap = this.hints;
+    wrap.empty();
+    const hint = (title, parts) => {
+      const line = wrap.createDiv();
+      line.createSpan({ text: title });
+      keys(line, parts);
+    };
+    const forms = (trigger) =>
+      s.dualTriggers && example(trigger) !== trigger
+        ? [trigger, t("或", "or"), example(trigger)]
+        : [trigger];
+    const action = (trigger) =>
+      s.characterTriggers && trigger
+        ? forms(trigger)
+        : [t("命令或快捷键", "Command or hotkey")];
+    const accept = s.confirmKey === "space" ? "Space" : "Enter";
+    hint(t("搜索", "Search"), [
+      ...action(s.trigger),
+      t("别名", "alias"),
+      accept,
+    ]);
+    hint(t("浏览", "Browse"), [...action(s.browseTrigger), "↓", accept]);
+  }
+  drawHotkeys(el) {
+    const p = this.plugin,
+      rows = listCommands(p);
+    const count = rows.filter((r) => r.bindings?.length).length;
+    const head = section(
+      el,
+      t("快捷键", "Hotkeys"),
+      rows.every((r) => r.bindings !== null)
+        ? t("已设置 ", "Assigned ") + count + " / " + rows.length
+        : "",
+    );
+    head.addClass("ns-hotkey-title");
+    el.createDiv({
+      cls: "ns-help",
+      text: t(
+        "点击命令，在 Obsidian 快捷键设置中添加或修改。",
+        "Select a command to edit its hotkeys in Obsidian.",
+      ),
+    });
+    const list = el.createDiv({ cls: "ns-hotkeys" });
+    for (const row of rows) {
+      const name = t(row.zh, row.en);
+      const b = button(
+        list,
+        "",
+        () => {
+          try {
+            if (openHotkeys(p, row.command)) return;
+          } catch {}
+          new Notice(
+            t(
+              "请在「设置 → 快捷键」搜索 ",
+              "In Settings → Hotkeys, search for ",
+            ) +
+              p.manifest.name +
+              ": " +
+              name,
+          );
+        },
+        "",
+        "ns-hotkey-row",
+      );
+      b.dataset.command = row.command;
+      const info = b.createSpan({ cls: "ns-command" });
+      info.createSpan({ text: name });
+      if (row.advanced || row.disabled)
+        info.createEl("small", {
+          text: row.advanced
+            ? t("需启用高级功能", "Requires Advanced")
+            : t("方案已停用", "Profile disabled"),
+        });
+      b.disabled = !!row.disabled;
+      const value = b.createSpan({ cls: "ns-bindings" });
+      if (row.bindings?.length)
+        keys(
+          value,
+          row.bindings.map((k) =>
+            label(k, Platform?.isMacOS || Platform?.isIosApp),
+          ),
+        );
+      else
+        value.createSpan({
+          text:
+            row.bindings === null
+              ? t("无法读取", "Unavailable")
+              : t("未设置", "Unassigned"),
+        });
+      if (!row.disabled) icon(b, "chevron-right");
+    }
+  }
+
+  drawTyping(el) {
+    const p = this.plugin;
+    section(el, t("打开候选", "Open suggestions"));
+    this.hints = el.createDiv({ cls: "ns-hints" });
+    this.keyHints();
     new Setting(el)
       .setName(t("输入字符时触发", "Open suggestions when typing triggers"))
-      .setDesc(t(
-        "关闭后只通过命令启动。在「设置 → 快捷键」搜索 Note Snippets，分别为「搜索素材」和「浏览素材分组」绑定按键。",
-        "Turn off for command-only activation. In Settings → Hotkeys, search Note Snippets to assign keys to Search snippets and Browse snippet headings.",
-      ))
-      .addToggle((toggle) => toggle.setValue(p.settings.characterTriggers)
-        .onChange((value) => this.save("characterTriggers", value)));
-    new Setting(el).setName(t("允许修改带标签的来源笔记", "Allow changes to tagged sources"))
-      .setDesc(t("默认只修改默认素材笔记。开启后，带来源标签的笔记也可添加别名、修改、移动和删除素材。", "Allow alias changes, edits, moves and deletions in tagged sources as well as the default note."))
-      .addToggle(b => b.setValue(p.settings.deleteTagged).onChange(v => this.save("deleteTagged", v)));
-    new Setting(el).setName(t("删除素材前确认", "Confirm snippet deletion"))
-      .setDesc(t("→ 选中删除，Enter 一次确认；← 或 Esc 返回。开启此选项时，鼠标首次点击也只选中删除，再点击或按 Enter 确认。", "Right selects Delete. Enter confirms once; Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms."))
-      .addToggle(b => b.setValue(p.settings.confirmDelete).onChange(v => this.save("confirmDelete", v)));
-    new Setting(el).setName(t("修改已收录的素材","Edit saved snippets")).setDesc(
-      t("输入完整路径和分隔符来添加别名，例如 ","Append an alias using the full path and separator, e.g. ") +
-      p.settings.trigger + "字母" + p.settings.aliasSeparator + "；" +
-      t("。候选行尾点「编辑」即可移动或修改，多个别名用顿号分隔。"," . Use Edit at the end of a result. Separate multiple aliases with 、."));
-    new Setting(el).setName(t("精简编辑窗口","Compact editor"))
-      .setDesc(t("在同一文本框编辑分组路径、素材原文和别名。","Edit the path, content and aliases in one text field."))
-      .addToggle(b=>b.setValue(p.settings.compactEditor).onChange(v=>this.save("compactEditor",v)));
-    const triggerError = (other) => (v) =>
-      !v || /\s/.test(v) || v === p.settings[other]
-        ? t(
-            "两个触发符须不同，且不能包含空白",
-            "Use two different, non-empty triggers without spaces.",
-          )
-        : "";
+      .setDesc(
+        t(
+          "关闭后只使用命令或快捷键。",
+          "Turn off for command-only activation. In Settings → Hotkeys, search Note Snippets to assign keys to Search snippets and Browse snippet headings.",
+        ),
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(p.settings.characterTriggers)
+          .onChange((value) => this.save("characterTriggers", value)),
+      );
+    const dual = new Setting(el)
+      .setName(t("中英文标点均可触发", "Match Chinese and English triggers"))
+      .setDesc(
+        t(
+          "例如 ;;、；； 或 ;； 都能打开同一菜单。适用于搜索、分组、本篇收录和自定义方案，仅匹配触发符。",
+          "For example, ;;, ；； and ;； open the same menu. Applies to search, groups, local capture and profiles. Only the trigger is matched.",
+        ),
+      )
+      .addToggle((b) =>
+        b.setValue(!!p.settings.dualTriggers).onChange(async (enabled) => {
+          try {
+            if (enabled)
+              validTriggers(
+                { ...p.settings, dualTriggers: true },
+                p.otherSettings(),
+              );
+            await this.save("dualTriggers", enabled);
+          } catch (e) {
+            p.settings.dualTriggers = !enabled;
+            b.setValue(!enabled);
+            new Notice(e.message);
+          }
+        }),
+      );
+    dual.settingEl.dataset.option = "dualTriggers";
     this.textField(
       "trigger",
-      t("素材搜索触发字符", "Search trigger"),
+      t("搜索素材", "Search trigger"),
       t(
-        "在编辑器输入后，继续键入原文或别名筛选候选。",
-        "Type this in the editor, then filter by content or alias.",
+        "接着输入原文或别名。留空可单独关闭此字符入口。",
+        "Follow with text or an alias. Leave blank to use only a command or hotkey.",
       ),
-      triggerError("browseTrigger"),
+      (v) => this.triggerError("trigger", v),
     );
     this.textField(
       "browseTrigger",
-      t("层级搜索触发字符", "Heading browser trigger"),
+      t("浏览分组", "Heading browser trigger"),
       t(
-        "先列顶层标题，确认后进入子分组与其中的素材。",
-        "Browse top-level headings, then select one to see its children.",
+        "先列顶层标题。留空后可用命令或快捷键浏览。",
+        "Browse headings. Leave blank to use only a command or hotkey.",
       ),
-      triggerError("trigger"),
+      (v) => this.triggerError("browseTrigger", v),
     );
     this.textField(
       "aliasSeparator",
@@ -262,11 +424,13 @@ class SnippetSettings extends PluginSettingTab {
             )
           : "",
     );
+    this.drawHotkeys(el);
+    section(el, t("确认与编辑", "Insert and edit"));
     new Setting(el)
       .setName(t("候选确认键", "Accept suggestion"))
       .setDesc(
         t(
-          "选「仅回车」可直接输入搜索空格。Shift+空格也可随时输入空格。",
+          "搜索词常带空格时选「仅回车」。也可用 Shift + 空格输入空格。",
           "Choose Enter only to type spaces normally. Shift+Space also inserts a space.",
         ),
       )
@@ -278,8 +442,161 @@ class SnippetSettings extends PluginSettingTab {
           .setValue(p.settings.confirmKey)
           .onChange((v) => this.save("confirmKey", v)),
       );
-    this.guide = el.createEl("details");
-    this.drawGuide();
+    new Setting(el)
+      .setName(t("精简编辑窗口", "Compact editor"))
+      .setDesc(
+        t(
+          "在同一文本框编辑分组路径、素材原文和别名。",
+          "Edit the path, content and aliases in one text field.",
+        ),
+      )
+      .addToggle((b) =>
+        b
+          .setValue(p.settings.compactEditor)
+          .onChange((v) => this.save("compactEditor", v)),
+      );
+    new Setting(el)
+      .setName(t("点击删除前确认", "Confirm snippet deletion"))
+      .setDesc(
+        t(
+          "首次点击选中删除，再点一次或按 Enter 确认。Esc 取消。",
+          "Right selects Delete. Enter confirms once; Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms.",
+        ),
+      )
+      .addToggle((b) =>
+        b
+          .setValue(p.settings.confirmDelete)
+          .onChange((v) => this.save("confirmDelete", v)),
+      );
+
+    const more = el.createEl("details", { cls: "ns-details" });
+    more.createEl("summary", {
+      text: t("候选按键与占位符速查", "Selection keys and fields"),
+    });
+    for (const [label, action] of [
+      ["→  Enter", t("删除选中的素材", "Delete selected snippet")],
+      [
+        "Tab",
+        t(
+          "填写下一处，内层填完回到外层",
+          "Next field, including nested snippets",
+        ),
+      ],
+      ["Shift + Tab", t("回到上一处", "Previous field")],
+      ["Esc", t("取消当前搜索", "Cancel search")],
+    ]) {
+      if (!label) continue;
+      const line = more.createDiv({ cls: "ns-short" });
+      keys(line, [label]);
+      line.createSpan({ text: action });
+    }
+  }
+  drawAdvanced(el) {
+    const p = this.plugin;
+    const hero = el.createDiv({ cls: "ns-advanced-intro" });
+    const intro = hero.createDiv();
+    intro.createEl("strong", {
+      text: p.settings.advanced
+        ? t("按你的习惯设置", "Make it your own")
+        : t("先练习，再决定要不要开", "Try it before enabling"),
+    });
+    intro.createDiv({
+      cls: "ns-help",
+      text: t(
+        "六项独立练习。选择「应用」才会修改按键与方案，可随时跳过。",
+        "Six lessons. Only Apply changes your preferences.",
+      ),
+    });
+    button(
+      hero,
+      t("高级练习", "Practice"),
+      () => p.openPractice("advanced"),
+      "play",
+      "mod-cta",
+    );
+    new Setting(el)
+      .setName(t("启用高级功能", "Enable advanced features"))
+      .setDesc(
+        t(
+          "启用本篇和白板收录、智能排序、选择模式与触发方案。关闭后保留素材、方案与历史。",
+          "Enable local capture, smart order, selection mode and profiles. Turning this off keeps your data.",
+        ),
+      )
+      .addToggle((b) =>
+        b.setValue(p.settings.advanced).onChange(async (v) => {
+          const first = v && !p.settings.progress.advancedOffered;
+          if (first) p.settings.progress.advancedOffered = true;
+          await this.save("advanced", v);
+          p.bindCommands();
+          this.display();
+          if (first) p.openPractice("advanced");
+        }),
+      );
+    if (!p.settings.advanced) {
+      for (const [id, title, desc] of require("./lessons").topics(t)) {
+        const b = button(
+          el,
+          "",
+          () => p.openPractice("advanced", id),
+          "play",
+          "ns-topic-link",
+        );
+        const info = b.createSpan();
+        info.createEl("strong", { text: title });
+        info.createDiv({ cls: "ns-help", text: desc });
+      }
+      return;
+    }
+    const sections = [
+      [t("触发方案", "Profiles"), "profiles"],
+      [t("本篇与白板", "Local capture"), "local"],
+      [t("按键与排序记录", "Keys and usage"), "keys"],
+    ];
+    const nav = el.createDiv({ cls: "ns-advanced-nav" });
+    const current = this.sub || "profiles";
+    for (const [caption, id] of sections) {
+      const b = button(nav, caption, () => {
+        this.sub = id;
+        this.display();
+      });
+      b.dataset.sub = id;
+      if (current === id) b.setAttribute("aria-current", "page");
+    }
+    if (current === "profiles") return profileSettings(this, el);
+    if (current === "keys")
+      return require("./profile-ui").usageSettings(this, el);
+    section(el, t("仅本篇或本白板使用", "Note and canvas snippets"));
+    el.createEl("p", {
+      cls: "ns-help",
+      text: t(
+        "右键「收录到本篇」可保存到当前笔记。白板内用「收录到本白板」，所有文本卡片和笔记卡片共享。笔记卡片还能调用原笔记素材。重启后保留，备份请包含插件的 data.json。",
+        "Right-click to save to this note or canvas. Text and Markdown cards share one canvas collection. Markdown cards also see their note’s snippets. Back up the plugin’s data.json to keep them.",
+      ),
+    });
+    this.textField(
+      "localTrigger",
+      t("本篇收录触发字符", "Local capture trigger (optional)"),
+      t(
+        "例如设为 --+，输入 --+内容" +
+          p.settings.aliasSeparator +
+          "别名 即可收录到当前笔记或白板。留空关闭。",
+        "For example, set --+ and type --+text" +
+          p.settings.aliasSeparator +
+          "alias to save locally. Blank disables it.",
+      ),
+      (v) => this.triggerError("localTrigger", v),
+    );
+  }
+  triggerError(key, value) {
+    try {
+      validTriggers(
+        { ...this.plugin.settings, [key]: value },
+        this.plugin.otherSettings(),
+      );
+      return "";
+    } catch (e) {
+      return e.message;
+    }
   }
   drawGuide() {
     if (!this.guide) return;
@@ -310,10 +627,23 @@ class SnippetSettings extends PluginSettingTab {
         "# Review\n- Heading aliases: ;\n\n> [!note] Review notes\n> Add a point here\n- Alias: recap",
       ),
     );
+    const prefix = s.characterTriggers ? s.trigger : "";
+    if (!prefix)
+      g.createEl("p", {
+        text: t(
+          "以下两例先运行「搜索素材」，再输入示例内容。",
+          "Run Search snippets before typing either example.",
+        ),
+      });
     example(
-      "边写边收录：下面的写法会建立两级分组，并给公式取别名。",
+      "给已有分组追加别名",
+      "Add an alias to an existing group",
+      prefix + t("字母", "Letters") + s.aliasSeparator + "；",
+    );
+    example(
+      "边写边收录时，用下面的写法建立两级分组，并给公式取别名。",
       "Save while writing. This creates two nested groups and names the formula.",
-      s.trigger +
+      prefix +
         t("集合/关系", "Sets/Relations") +
         "/\\in" +
         s.aliasSeparator +

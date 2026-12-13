@@ -1,31 +1,54 @@
 const { EditSnippetModal, DeleteHeadingModal } = require("./edit-modal");
 const { Notice, MarkdownRenderer, Component, Keymap } = require("obsidian");
 
-const { candidates } = require("./search");
+const { profiles, keysFor, detect, findRows } = require("./profiles");
+const { readBindings } = require("./hotkeys");
+const { starts, fold } = require("./triggers");
+const { Trail } = require("./trail");
 const { t } = require("./language");
 const { expand, previewMarkdown } = require("./format");
 
 const activationCommands = [
   ["search-snippets", "搜索素材", "Search snippets", "trigger"],
-  ["browse-snippet-headings", "浏览素材分组", "Browse snippet headings", "browseTrigger"],
+  [
+    "browse-snippet-headings",
+    "浏览素材分组",
+    "Browse snippet headings",
+    "browseTrigger",
+  ],
 ];
 
+function docLabel(el, text) {
+  const span = el.ownerDocument.createElement("span");
+  span.textContent = text;
+  el.append(span);
+  return span;
+}
 class SnippetMenu {
   constructor(view, plugin) {
     this.view = view;
     this.plugin = plugin;
     this.rows = [];
-    this.stops = [];
+    this.trail = new Trail();
     this.first = null;
+    this.compositionActive = false;
+    this.committed = null;
     this.from = null;
     this.key = (e) => this.onKey(e);
     this.keyUp = (e) => {
+      if (
+        this.pick &&
+        this.from !== null &&
+        ["Control", "Meta", "Alt"].includes(e.key) &&
+        this.focused
+      )
+        this.syncPickFocus();
       if (e.key === "/" && this.first) this.first.sealed = true;
     };
     this.outside = (e) => {
-      if (this.popup?.contains(e.target)) return;
+      if (this.popup?.contains(e.target) || this.keepFocus?.(e.target)) return;
       this.first = null;
-      this.stops = [];
+      this.trail.clear();
       this.close();
     };
     this.reposition = () => {
@@ -46,6 +69,37 @@ class SnippetMenu {
       const options = { capture: true, signal: this.listeners.signal };
       win.addEventListener("keydown", this.key, options);
       win.addEventListener("keyup", this.keyUp, options);
+      view.contentDOM.addEventListener(
+        "compositionstart",
+        () => {
+          this.compositionActive = true;
+          this.first = null;
+          this.committed = null;
+        },
+        options,
+      );
+      view.contentDOM.addEventListener(
+        "compositionend",
+        (event) => {
+          this.compositionActive = false;
+          if (!event.data) this.committed = null;
+          queueMicrotask(() => this.afterTyping());
+          if (this.from !== null) this.schedule();
+        },
+        options,
+      );
+      view.contentDOM.addEventListener(
+        "blur",
+        () => {
+          this.first = null;
+          this.committed = null;
+          this.compositionActive = false;
+          queueMicrotask(() => {
+            if (!this.focused) this.close();
+          });
+        },
+        options,
+      );
       const host = this.canvasFrame?.ownerDocument.defaultView;
       for (const target of host ? [win, host] : [win]) {
         target.addEventListener("pointerdown", this.outside, options);
@@ -60,9 +114,84 @@ class SnippetMenu {
     const frame = this.view.dom.ownerDocument.defaultView?.frameElement;
     return frame?.closest(".canvas-node") ? frame : null;
   }
+  ownsKey(e) {
+    return (
+      e.composedPath().includes(this.view.contentDOM) ||
+      (!!this.pickTarget && e.target === this.pickTarget)
+    );
+  }
+  // On Windows a native IME can start preedit before a cancellable keydown.
+  // While navigating with letters, focus a non-editable target. Never change
+  // contenteditable, the document selection, or the system input method.
+  syncPickFocus() {
+    const v = this.view,
+      doc = v.dom.ownerDocument;
+    if (
+      !this.pick ||
+      !this.rows.length ||
+      !this.popup ||
+      !/^Win/i.test(this.win.navigator.platform) ||
+      !Object.values(this.keys).some(
+        (key) => key.toLowerCase() !== "tab" && /[a-z]/i.test(key),
+      )
+    ) {
+      this.releasePickFocus();
+      return;
+    }
+    if (this.compositionActive || v.composing || !this.focused) return;
+    if (!this.pickTarget) {
+      let target = this.popup;
+      // Canvas iframe and card editors must keep focus in the same node.
+      if (this.canvasFrame || v.dom.closest(".canvas-node")) {
+        target = doc.createElement("span");
+        target.className = "ns-pick-focus";
+        target.setAttribute("role", "group");
+        v.dom.append(target);
+      }
+      target.tabIndex = -1;
+      target.setAttribute(
+        "aria-label",
+        t("素材选择，按方向键移动", "Snippet selection, use arrow keys"),
+      );
+      this.pickTarget = target;
+      target.onblur = () =>
+        queueMicrotask(() => {
+          if (this.pickTarget === target && !this.focused) this.close();
+        });
+    }
+    if (doc.activeElement !== this.pickTarget)
+      this.pickTarget.focus({ preventScroll: true });
+  }
+  releasePickFocus(restore = true) {
+    const el = this.pickTarget;
+    if (!el) return;
+    this.pickTarget = null;
+    el.onblur = null;
+    if (
+      restore &&
+      el.ownerDocument.activeElement === el &&
+      this.view.contentDOM.isConnected
+    )
+      this.view.focus();
+    if (el !== this.popup) el.remove();
+  }
+  // Some IMEs report Process/229 even for a non-editable target. Map only
+  // bound keys in selection mode. Ongoing preedit belongs to the IME.
+  selectionKey(e) {
+    if (e.keyCode !== 229 && e.key !== "Process" && e.key !== "Unidentified")
+      return e.key;
+    if (!this.pick || this.from === null || e.ctrlKey || e.altKey || e.metaKey)
+      return "";
+    if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(-1).toLowerCase();
+    if (/^Digit[0-9]$/.test(e.code) && !e.shiftKey) return e.code.slice(-1);
+    return "";
+  }
   get focused() {
     const el = this.view.contentDOM;
-    return el.contains(el.ownerDocument.activeElement);
+    return (
+      el.contains(el.ownerDocument.activeElement) ||
+      (!!this.pickTarget && this.pickTarget === el.ownerDocument.activeElement)
+    );
   }
   update(u) {
     this.bindInputWindow();
@@ -70,13 +199,97 @@ class SnippetMenu {
       this.first = null;
     if (this.first && u.docChanged)
       this.first.changes = this.first.changes.compose(u.changes);
-    if (this.stops.length && u.docChanged)
-      this.stops = this.stops.map((p) => u.changes.mapPos(p, 1));
+    if (
+      u.transactions?.some(
+        (tr) => tr.isUserEvent?.("undo") || tr.isUserEvent?.("redo"),
+      )
+    )
+      this.trail.clear();
+    if (this.trail.active && u.docChanged) this.trail.map(u.changes);
+    // Some IMEs report only a Process keydown, then commit punctuation via
+    // CodeMirror. Inspect the committed range, never the composing text.
+    if (u.docChanged || u.selectionSet) this.committed = null;
+    if (
+      this.from === null &&
+      this.dual &&
+      this.plugin.settings.characterTriggers !== false &&
+      u.docChanged &&
+      u.state.selection.ranges.length === 1 &&
+      u.state.selection.main.empty &&
+      u.transactions.some(
+        (tr) =>
+          tr.isUserEvent("input.type") ||
+          (this.compositionActive &&
+            tr.isUserEvent("input") &&
+            !tr.isUserEvent("input.paste")),
+      )
+    ) {
+      const head = u.state.selection.main.head;
+      u.changes.iterChanges((a, b, from, to) => {
+        if (from < head && head <= to)
+          this.committed = { head, from, doc: u.state.doc };
+      });
+      if (this.committed && !this.compositionActive)
+        queueMicrotask(() => this.afterTyping());
+    }
     if (
       this.from !== null &&
       (u.docChanged || u.selectionSet || u.viewportChanged)
     )
       this.schedule();
+  }
+  get dual() {
+    return this.plugin.settings.dualTriggers === true;
+  }
+  afterTyping() {
+    const item = this.committed,
+      v = this.view;
+    if (!item || this.compositionActive || v.composing) return;
+    this.committed = null;
+    if (
+      !this.dual ||
+      v.state.readOnly ||
+      !this.focused ||
+      this.from !== null ||
+      this.plugin.settings.characterTriggers === false ||
+      v.state.doc !== item.doc ||
+      this.head !== item.head ||
+      !v.state.selection.main.empty
+    )
+      return;
+    const triggers = this.triggers;
+    for (const tr of triggers) {
+      const start = item.head - tr.length;
+      if (start < 0 || !this.allowedAt(start)) continue;
+      if (starts(v.state.sliceDoc(start, item.head), tr, true)) {
+        this.open(start);
+        return;
+      }
+    }
+    // A commit can finish a partially typed trigger and include a query.
+    if (item.head - item.from <= 1) return;
+    const text = v.state.sliceDoc(item.from, item.head);
+    if (text.includes("\n")) return;
+    for (const tr of triggers) {
+      const end = Math.min(item.head - 1, item.from + tr.length);
+      for (
+        let at = Math.max(0, item.from - tr.length + 1);
+        at + tr.length <= end;
+        at++
+      ) {
+        if (
+          this.allowedAt(at) &&
+          starts(v.state.sliceDoc(at, at + tr.length), tr, true)
+        ) {
+          this.open(at);
+          return;
+        }
+      }
+    }
+  }
+  allowedAt(start) {
+    const prev = this.view.state.sliceDoc(Math.max(0, start - 1), start);
+    return prev !== ":" && (!this.dual || prev !== "：");
   }
   schedule() {
     if (this.frame) return;
@@ -88,14 +301,218 @@ class SnippetMenu {
   get head() {
     return this.view.state.selection.main.head;
   }
-  get trigger() {
-    return this.plugin.settings.trigger;
+  get captureLabel() {
+    return this.owner?.canvas
+      ? t("收录到本白板", "Save to this canvas")
+      : t("收录到本篇", "Save to this note");
+  }
+  get routes() {
+    const list = profiles(this.plugin.settings);
+    const trigger = this.plugin.settings.localTrigger;
+    if (trigger && this.plugin.settings.advanced !== false)
+      list.push({
+        id: "localSave",
+        trigger,
+        name: this.captureLabel,
+        mode: "search",
+      });
+    return list;
   }
   get triggers() {
-    return [this.trigger, this.plugin.settings.browseTrigger].sort(
-      (a, b) => b.length - a.length,
+    return this.routes
+      .map((p) => p.trigger)
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+  }
+  get routeTitle() {
+    return (
+      this.profile.name ||
+      (this.browse ? t("分组", "Groups") : t("搜索素材", "Snippets"))
     );
   }
+  profileFor(key) {
+    const id =
+      key === "trigger" ? "search" : key === "browseTrigger" ? "browse" : key;
+    return this.routes.find((p) => p.id === id);
+  }
+  switchProfile(id, keep = true) {
+    const p = this.profileFor(id);
+    if (!p) return;
+    const old = this.query() || "";
+    const raw =
+      keep && !this.scope && p.id !== "localSave"
+        ? old.slice(this.prefix?.length || 0)
+        : "";
+    const start = this.from ?? this.head;
+    const prefix = p.trigger || "";
+    this.scope = null;
+    if (start !== this.head || prefix || raw)
+      this.replace(start, this.head, prefix + raw);
+    this.open(start, p);
+  }
+  toggleMode() {
+    this.resetDelete();
+    this.pick = !this.pick;
+    this.draw();
+    this.position();
+  }
+  directKey(row, i) {
+    if (!this.pick || row.type !== "entry") return "";
+    return this.keys.direct[row.slot ?? i] || "";
+  }
+  buildBar() {
+    if (!this.plugin.library || this.plugin.settings.advanced === false) return;
+    const bar = this.popup.ownerDocument.createElement("div");
+    bar.className = "ns-bar";
+    const routes = this.routes;
+    const add = (name, run, title) => {
+      const b = bar.ownerDocument.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.title = title || name;
+      b.tabIndex = -1;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        run();
+      });
+      bar.append(b);
+      return b;
+    };
+    const sheet = bar.ownerDocument.createElement("div");
+    sheet.className = "ns-chooser";
+    sheet.hidden = true;
+    add(
+      this.routeTitle + " ▾",
+      () => {
+        sheet.hidden = !sheet.hidden;
+        this.position();
+      },
+      t("切换方案", "Switch profile"),
+    );
+    const info = bar.ownerDocument.createElement("small");
+    info.textContent = this.pick
+      ? [
+          ["prev", t("上", "Up")],
+          ["next", t("下", "Down")],
+          ["accept", t("确认", "OK")],
+          ["edit", t("编辑", "Edit")],
+          ["back", t("返回", "Back")],
+          ["open", t("进入", "Open")],
+        ]
+          .filter(([k]) => this.keys[k])
+          .map(([k, n]) => this.keys[k].toUpperCase() + " " + n)
+          .join("  ")
+      : "";
+    bar.append(info);
+    const mode = add(
+      (this.pick ? t("选择", "Select") : t("搜索", "Search")) +
+        "  " +
+        this.keys.toggle,
+      () => this.toggleMode(),
+      t("切换搜索与选择", "Toggle search / selection"),
+    );
+    mode.classList.toggle("is-pick", this.pick);
+    for (const p of routes) {
+      const b = add(
+        (p.name ||
+          (p.id === "browse"
+            ? t("分组", "Groups")
+            : t("搜索素材", "Snippets"))) +
+          "  " +
+          (p.trigger || ""),
+        () =>
+          this.switchProfile(
+            p.id,
+            p.id !== "search" || this.profile.id === "search",
+          ),
+      );
+      sheet.append(b);
+    }
+    bar.append(sheet);
+    this.popup.prepend(bar);
+  }
+  select(i) {
+    if (!this.rows.length) return;
+    this.resetDelete();
+    const previous = this.items.children[this.selected];
+    previous?.classList.remove("is-selected");
+    previous?.setAttribute("aria-selected", "false");
+    this.selected = (i + this.rows.length) % this.rows.length;
+    if (this.selected >= this.rendered)
+      this.appendRows(this.rendered, this.selected + 1);
+    const item = this.items.children[this.selected];
+    item.classList.add("is-selected");
+    item.setAttribute("aria-selected", "true");
+    item.scrollIntoView({ block: "nearest" });
+    this.position();
+  }
+  shortcut(e, row, input = e.key) {
+    if (
+      !this.plugin.library ||
+      this.plugin.settings.advanced === false ||
+      !this.rows.length ||
+      this.deleteAction
+    )
+      return false;
+    const raw = this.query(),
+      key = input.toLowerCase();
+    if (
+      input.length === 1 &&
+      !this.locked &&
+      this.triggers.some((x) => starts(x, raw + input, this.dual))
+    )
+      return false;
+    if (e.shiftKey && input === "Tab") return false;
+    if (key === this.keys.toggle.toLowerCase()) {
+      if (!e.repeat) this.toggleMode();
+      return true;
+    }
+    if (!this.pick) return false;
+    const action = Object.keys(this.keys).find(
+      (n) => n !== "direct" && this.keys[n].toLowerCase() === key,
+    );
+    if (action === "next" || action === "prev") {
+      this.select(this.selected + (action === "next" ? 1 : -1));
+      return true;
+    }
+    if (action) {
+      if (e.repeat) return true;
+      if (
+        action === "edit" &&
+        (this.plugin.canDelete(row) ||
+          (row?.heading && this.plugin.writable(row.source)))
+      )
+        void this.runAction(row, "edit");
+      if (action === "accept" || (action === "open" && row?.type === "heading"))
+        void this.accept(input);
+      if (action === "back") {
+        const text = raw.slice(this.prefix.length).replace(/[^/]+\/?$/, "");
+        if (!text) this.switchProfile(this.profile.id, false);
+        else {
+          this.replace(this.from, this.head, this.prefix + text);
+          this.refresh();
+        }
+      }
+      return true;
+    }
+    const i = this.keys.direct.toLowerCase().indexOf(key);
+    if (input.length === 1 && i !== -1) {
+      const pos = this.rows.findIndex(
+        (r, j) => this.directKey(r, j).toLowerCase() === key,
+      );
+      if (pos !== -1 && !e.repeat) {
+        this.selected = pos;
+        void this.accept(input);
+      }
+      return true;
+    }
+    if (input.length === 1 && input === e.key && e.keyCode !== 229) {
+      this.pick = false;
+      this.releasePickFocus();
+    }
+    return false;
+  }
+
   replace(from, to, text, head = from + text.length) {
     this.view.dispatch({
       changes: { from, to, insert: text },
@@ -111,25 +528,38 @@ class SnippetMenu {
     )
       return null;
     const text = this.view.state.sliceDoc(this.from, this.head);
-    return !text.includes("\n") && this.triggers.some((t) => text.startsWith(t))
+    return !text.includes("\n") &&
+      (this.locked
+        ? starts(text, this.locked.trigger || "", this.dual)
+        : this.triggers.some((t) => starts(text, t, this.dual)))
       ? text
       : null;
   }
-  open(from) {
+  open(from, locked = null) {
+    this.committed = null;
+    this.locked = locked;
+    this.profile = null;
+    this.owner = this.plugin.editorFile?.(this.view);
     this.first = null;
     this.from = from;
     this.selected = 0;
     this.lastQuery = null;
     this.refresh();
   }
-  close() {
+  close(restore = true) {
+    this.releasePickFocus(restore);
+    this.committed = null;
     this.releasePreviews();
     this.resetDelete();
     this.scope = null;
+    this.locked = null;
+    this.profile = null;
+    this.prefix = "";
     this.from = null;
     this.rows = [];
     this.popup?.remove();
     this.popup = null;
+    this.items = null;
   }
   releasePreviews() {
     this.observer?.disconnect();
@@ -137,28 +567,46 @@ class SnippetMenu {
     this.previews = null;
   }
   refresh() {
-    if (this.from === null) return;
+    if (this.from === null || (this.dual && this.compositionActive)) return;
     const raw = this.query();
     if (raw === null || !this.focused) {
       this.close();
       return;
     }
     if (this.lastQuery !== raw || this.lastIndex !== this.plugin.index) {
+      const previous =
+        this.lastQuery === raw ? this.rows[this.selected]?.entry?.key : null;
       this.resetDelete();
       this.lastQuery = raw;
       this.lastIndex = this.plugin.index;
       this.selected = 0;
-      const prefix = this.triggers.find((t) => raw.startsWith(t));
-      this.browse = prefix === this.plugin.settings.browseTrigger;
+      const p = this.locked || detect(this.routes, raw, this.dual);
+      if (!p) {
+        this.close();
+        return;
+      }
+      if (this.profile?.id !== p.id) {
+        this.pick = p.mode === "pick";
+        this.scope = null;
+      }
+      this.profile = p;
+      this.prefix = raw.slice(0, p.trigger?.length || 0);
+      this.keys = keysFor(this.plugin.settings, p);
       if (this.scope && !raw.startsWith(this.scope.prefix)) this.scope = null;
-      this.rows = candidates(
-        this.plugin.index,
-        raw.slice(prefix.length),
-        this.browse,
-        this.plugin.settings.aliasSeparator,
+      this.browse = p.id === "browse" || !!this.scope;
+      this.rows = findRows(
+        this.plugin,
+        p,
+        this.owner,
+        raw.slice(this.prefix.length),
         this.scope?.source,
-        this.plugin.writable?.bind(this.plugin),
+        this.browse,
       );
+      if (previous)
+        this.selected = Math.max(
+          0,
+          this.rows.findIndex((r) => r.entry?.key === previous),
+        );
       this.draw();
     }
     this.position();
@@ -181,17 +629,23 @@ class SnippetMenu {
         const row = e.target.closest("[data-index]");
         if (row) {
           const index = Number(row.dataset.index);
-          const action = e.target.closest("button[data-action]")?.dataset.action;
+          const action = e.target.closest("button[data-action]")?.dataset
+            .action;
           if (action) {
             if (this.selected !== index) {
               this.resetDelete();
-              this.popup.children[this.selected]?.classList.remove("is-selected");
-              this.popup.children[this.selected]?.setAttribute("aria-selected", "false");
+              this.items.children[this.selected]?.classList.remove(
+                "is-selected",
+              );
+              this.items.children[this.selected]?.setAttribute(
+                "aria-selected",
+                "false",
+              );
               this.selected = index;
               row.classList.add("is-selected");
               row.setAttribute("aria-selected", "true");
             }
-            void this.runAction(this.rows[index],action);
+            void this.runAction(this.rows[index], action);
             return;
           }
           this.resetDelete();
@@ -202,43 +656,63 @@ class SnippetMenu {
     }
     this.releasePreviews();
     this.popup.replaceChildren();
+    this.items = doc.createElement("div");
+    this.items.className = "ns-items";
+    this.items.classList.toggle(
+      "ns-grid",
+      this.profile.sort === "fixed" &&
+        this.pick &&
+        this.rows.length > 1 &&
+        this.rows.every((r) => r.body?.length < 32 && !r.body.includes("\n")),
+    );
+    this.popup.append(this.items);
+    this.buildBar();
+    this.popup.scrollTop = 0;
     this.rendered = 0;
+    this.syncPickFocus();
     if (!this.rows.length) {
-      this.popup.textContent = this.plugin.sources.size
-        ? t("没有匹配项", "No matches")
-        : t(
-            "在 Note Snippets 设置中选择笔记或创建示例，即可开始搜索。",
-            "Choose a note or create a sample in Note Snippets settings to start searching.",
-          );
+      this.items.textContent =
+        this.profile.id === "localSave"
+          ? t(
+              "输入内容，可在分隔符后填写别名",
+              "Type content and optionally an alias",
+            )
+          : this.plugin.sources.size || this.profile.source === "local"
+            ? t("没有匹配项", "No matches")
+            : t(
+                "在 Note Snippets 设置中选择笔记或创建示例，即可开始搜索。",
+                "Choose a note or create a sample in Note Snippets settings to start searching.",
+              );
       return;
     }
     this.previews = new Component();
     this.previews.load();
     const component = this.previews;
-    this.observer = new this.popup.ownerDocument.defaultView.IntersectionObserver(
-      (records) => {
-        if (component !== this.previews) return;
-        for (const { target, isIntersecting } of records) {
-          if (!isIntersecting) continue;
-          this.observer.unobserve(target);
-          const row = this.rows[Number(target.parentElement.dataset.index)];
-          MarkdownRenderer.render(
-            this.plugin.app,
-            previewMarkdown(row),
-            target,
-            row.source.path,
-            component,
-          )
-            .then(() => {
-              if (target.isConnected) this.schedule();
-            })
-            .catch(() => {
-              target.textContent = row.body;
-            });
-        }
-      },
-      { root: this.popup, rootMargin: "80px" },
-    );
+    this.observer =
+      new this.popup.ownerDocument.defaultView.IntersectionObserver(
+        (records) => {
+          if (component !== this.previews) return;
+          for (const { target, isIntersecting } of records) {
+            if (!isIntersecting) continue;
+            this.observer.unobserve(target);
+            const row = this.rows[Number(target.parentElement.dataset.index)];
+            MarkdownRenderer.render(
+              this.plugin.app,
+              previewMarkdown(row),
+              target,
+              row.source.path,
+              component,
+            )
+              .then(() => {
+                if (target.isConnected) this.schedule();
+              })
+              .catch(() => {
+                target.textContent = row.body;
+              });
+          }
+        },
+        { root: this.popup, rootMargin: "80px" },
+      );
     this.appendRows(0, Math.max(35, this.selected + 1));
     this.popup
       .querySelector(".is-selected")
@@ -256,67 +730,148 @@ class SnippetMenu {
         "aria-selected",
         String(first + offset === this.selected),
       );
-      this.popup.append(item);
+      this.items.append(item);
       if (row.type === "entry") {
         const preview = item.ownerDocument.createElement("div");
         preview.className = "markdown-rendered note-snippet-preview";
         item.setAttribute("aria-label", row.body);
         item.append(preview);
+        if (row.entry.localId) {
+          const tag = docLabel(
+            item,
+            row.source.canvas
+              ? t("本白板", "Canvas")
+              : this.owner?.canvas
+                ? t("原笔记", "Note")
+                : t("本篇", "Local"),
+          );
+          tag.title = row.source.path;
+          tag.className = "ns-local";
+        }
         this.observer.observe(preview);
       } else {
-        item.textContent = row.type === "heading" ? "▸ " + row.label :
-          row.type === "alias" ? (row.alias ? t("添加别名","Add alias") : t("清除别名","Clear aliases")) +
-          " · " + row.label + (row.alias ? " → " + row.alias : "") + " · " + row.source.path :
-          t("存入素材笔记", "Save to default note");
+        item.textContent =
+          row.type === "heading"
+            ? "▸ " + row.label
+            : row.type === "alias"
+              ? (row.alias
+                  ? t("添加别名", "Add alias")
+                  : t("清除别名", "Clear aliases")) +
+                " · " +
+                row.label +
+                (row.alias ? " → " + row.alias : "") +
+                " · " +
+                row.source.path
+              : row.local
+                ? this.captureLabel + (row.alias ? " · " + row.alias : "")
+                : t("存入素材笔记", "Save to default note");
       }
-      const actions = this.plugin.canDelete?.(row) ? ["delete","edit"] :
-        row.type==="heading" && row.heading && this.plugin.writable?.(row.source) ? ["delete","edit"] : [];
+      const actions = this.plugin.canDelete?.(row)
+        ? ["delete", "edit"]
+        : row.type === "heading" &&
+            row.heading &&
+            this.plugin.writable?.(row.source)
+          ? ["delete", "edit"]
+          : [];
+      const key = this.directKey(row, first + offset);
+      if (key) {
+        const k = docLabel(item, key.toUpperCase());
+        k.className = "ns-key";
+        item.prepend(k);
+      }
+      if (row.entry?.localId && this.plugin.canPromote?.(row) !== false)
+        actions.push("promote");
       for (const action of actions) {
         const button = item.ownerDocument.createElement("button");
-        button.type="button"; button.tabIndex=-1;button.dataset.action=action;
-        button.className="note-snippets-delete";
-        button.setAttribute("aria-label",this.actionLabel(action));
-          button.textContent=this.actionLabel(action);
-        button.title=button.textContent+" · "+row.source.path;
+        button.type = "button";
+        button.tabIndex = -1;
+        button.dataset.action = action;
+        button.className = "note-snippets-delete";
+        button.setAttribute("aria-label", this.actionLabel(action));
+        button.textContent = this.actionLabel(action);
+        button.title = button.textContent + " · " + row.source.path;
         item.append(button);
       }
     });
     this.rendered = Math.min(this.rows.length, end);
   }
   actionLabel(action) {
-    return action==="delete" ? t("删除","Delete") : t("编辑","Edit");
+    if (action === "promote") return t("转通用", "Promote");
+    return action === "delete" ? t("删除", "Delete") : t("编辑", "Edit");
   }
   selectAction(row, button) {
     this.resetDelete();
-    if(!button)return;
-    const action=button.dataset.action;
-    this.deleteAction={row,button,action};
+    if (!button) return;
+    const action = button.dataset.action;
+    this.deleteAction = { row, button, action };
     button.classList.add("is-armed");
-    button.textContent=(action==="delete" ? t("确认删除","Confirm deletion") : this.actionLabel(action)) + " ↵";
+    button.textContent =
+      (action === "delete"
+        ? t("确认删除", "Confirm deletion")
+        : this.actionLabel(action)) + " ↵";
   }
   resetDelete() {
-    if(!this.deleteAction)return;
-    const {button,action}=this.deleteAction;
-    button.classList.remove("is-armed");button.setAttribute("aria-label",this.actionLabel(action));
-          button.textContent=this.actionLabel(action);
-    this.deleteAction=null;
+    if (!this.deleteAction) return;
+    const { button, action } = this.deleteAction;
+    button.classList.remove("is-armed");
+    button.setAttribute("aria-label", this.actionLabel(action));
+    button.textContent = this.actionLabel(action);
+    this.deleteAction = null;
   }
-  runAction(row,action) {
-    if(action==="delete" && !row.heading)return this.requestDelete(row);
-    if(!this.plugin.writable(row.source))return;
-    const {from,head}=this, doc=this.view.state.doc;
+  runAction(row, action) {
+    if (action === "promote") {
+      if (this.saving) return;
+      this.saving = true;
+      this.resetDelete();
+      const from = this.from,
+        doc = this.view.state.doc,
+        head = this.head;
+      return this.plugin
+        .promote(row)
+        .then(() => {
+          if (
+            this.from === from &&
+            this.view.state.doc === doc &&
+            this.head === head
+          ) {
+            this.close();
+            this.replace(from, head, "");
+          }
+          new Notice(t("已转为通用素材", "Moved to the default note"));
+        })
+        .catch((e) => new Notice(e.message))
+        .finally(() => {
+          this.saving = false;
+        });
+    }
+    if (action === "delete" && !row.heading) return this.requestDelete(row);
+    if (!row.entry?.localId && !this.plugin.writable(row.source)) return;
+    const { from, head } = this,
+      doc = this.view.state.doc;
     this.close();
-    const ModalClass=action==="delete" ? DeleteHeadingModal : EditSnippetModal;
-    new ModalClass(this.plugin,row,()=>{
-      if(this.view.dom.isConnected && this.view.state.doc===doc && this.head===head)
-        this.replace(from,head,"");
+    const ModalClass =
+      action === "delete" ? DeleteHeadingModal : EditSnippetModal;
+    new ModalClass(this.plugin, row, () => {
+      if (
+        this.view.dom.isConnected &&
+        this.view.state.doc === doc &&
+        this.head === head
+      )
+        this.replace(from, head, "");
     }).open();
   }
   async requestDelete(row) {
     if (this.deleting || !this.plugin.canDelete?.(row)) return;
-    if (this.plugin.settings.confirmDelete &&
-        (this.deleteAction?.row !== row || this.deleteAction.action !== "delete")) {
-      this.selectAction(row,this.popup.children[this.selected].querySelector('[data-action="delete"]'));
+    if (
+      this.plugin.settings.confirmDelete &&
+      (this.deleteAction?.row !== row || this.deleteAction.action !== "delete")
+    ) {
+      this.selectAction(
+        row,
+        this.items.children[this.selected].querySelector(
+          '[data-action="delete"]',
+        ),
+      );
       return;
     }
     this.resetDelete();
@@ -332,16 +887,18 @@ class SnippetMenu {
     }
   }
   get popupHost() {
-    return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument).body;
+    return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument)
+      .body;
   }
   position() {
     if (!this.popup) return;
+    const pop = this.popup;
     const rect = this.view.coordsAtPos(this.head);
+    if (this.popup !== pop || !pop.isConnected) return;
     if (!rect) {
       this.close();
       return;
     }
-    const pop = this.popup;
     const win = pop.ownerDocument.defaultView;
     let { left, top, bottom } = rect;
     const frame = this.canvasFrame;
@@ -361,10 +918,7 @@ class SnippetMenu {
       Math.max(roomBelow, roomAbove) + "px",
     );
     pop.style.left =
-      Math.max(
-        4,
-        Math.min(left, win.innerWidth - pop.offsetWidth - 6),
-      ) + "px";
+      Math.max(4, Math.min(left, win.innerWidth - pop.offsetWidth - 6)) + "px";
     pop.style.top =
       (pop.offsetHeight <= roomBelow
         ? below
@@ -376,24 +930,45 @@ class SnippetMenu {
     const from = this.from,
       head = this.head;
     if (row.type === "heading") {
-      const prefix =
-        this.plugin.settings.browseTrigger + row.path.join("/") + "/";
+      const prefix = this.prefix + row.path.join("/") + "/";
       this.scope = { prefix, source: row.source };
+      this.locked = this.profile;
       this.replace(from, head, prefix);
       this.refresh();
       return;
     }
-    if (row.type==="alias") {
-      if(this.saving)return;
-      this.saving=true;
-      const raw=this.query();
+    if (row.type === "alias") {
+      if (this.saving) return;
+      this.saving = true;
+      const raw = this.query();
       try {
-        const aliases=row.heading ? row.heading.aliases : row.entry.alias.split("、");
-        const alias=row.alias ? [...new Set([...aliases,...row.alias.split("、")].map(s=>s.trim()).filter(Boolean))].join("、") : "";
-        await this.plugin.editSnippet(row,{alias,term:row.entry?.body,path:row.entry?.path});
-        if(this.from===from && this.head===head && this.query()===raw){this.close();this.replace(from,head,"")}
-        new Notice(t("别名已更新","Aliases updated"));
-      } catch(e){new Notice(e.message)} finally {this.saving=false}
+        const aliases = row.heading
+          ? row.heading.aliases
+          : row.entry.alias.split("、");
+        const alias = row.alias
+          ? [
+              ...new Set(
+                [...aliases, ...row.alias.split("、")]
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              ),
+            ].join("、")
+          : "";
+        await this.plugin.editSnippet(row, {
+          alias,
+          term: row.entry?.body,
+          path: row.entry?.path,
+        });
+        if (this.from === from && this.head === head && this.query() === raw) {
+          this.close();
+          this.replace(from, head, "");
+        }
+        new Notice(t("别名已更新", "Aliases updated"));
+      } catch (e) {
+        new Notice(e.message);
+      } finally {
+        this.saving = false;
+      }
       return;
     }
     let body = row.body;
@@ -402,8 +977,17 @@ class SnippetMenu {
       this.saving = true;
       const original = this.view.state.sliceDoc(from, head);
       try {
-        await this.plugin.saveEntry(row);
-        this.savedNotice();
+        if (row.local) {
+          await this.plugin.changeLocal(this.owner, null, row);
+          new Notice(
+            this.owner?.canvas
+              ? t("已存入本白板", "Saved to this canvas")
+              : t("已存入本篇", "Saved to this note"),
+          );
+        } else {
+          await this.plugin.saveEntry(row);
+          this.savedNotice();
+        }
       } catch (e) {
         new Notice(t("收录失败：", "Could not save: ") + e.message);
         return;
@@ -420,11 +1004,9 @@ class SnippetMenu {
     }
     const { text, stops } = expand(body);
     this.close();
-    this.stops = [];
     this.replace(from, head, text, from + (stops[0]?.pos ?? text.length));
-    this.stops = stops.slice(1).map((s) => from + s.pos);
-    if (stops.length && stops.at(-1).pos !== text.length)
-      this.stops.push(from + text.length);
+    this.trail.enter(from, text.length, stops);
+    if (row.type === "entry") this.plugin.used?.(row.entry, this.owner?.path);
     return row;
   }
   savedNotice() {
@@ -432,45 +1014,70 @@ class SnippetMenu {
   }
   activate(key) {
     this.view.contentDOM.focus();
-    const from = this.from ?? this.head;
-    this.replace(from, this.head, this.plugin.settings[key]);
-    this.open(from);
+    this.switchProfile(key, false);
   }
   activationBinding(event) {
-    if ((!this.canvasFrame && this.from === null) || !this.plugin.manifest ||
-        !this.view.state.selection.main.empty) return;
+    if (
+      (!this.canvasFrame && this.from === null) ||
+      !this.plugin.manifest ||
+      !this.view.state.selection.main.empty
+    )
+      return;
     // Canvas handles the binding here. A note may receive the same keydown after the global command already opened the menu.
     const modifiers = Keymap.getModifiers(event);
-    const manager = this.plugin.app.hotkeyManager;
-    for (const [id, , , key] of activationCommands) {
+    for (const [id, , , key] of this.plugin.bindings?.() ||
+      activationCommands) {
       const command = this.plugin.manifest.id + ":" + id;
-      const bindings = manager?.getHotkeys(command) ?? [];
-      if (bindings.some(binding =>
-        Keymap.compileModifiers(binding.modifiers) === modifiers &&
-        (binding.code ? binding.code === event.code :
-          binding.key?.toLowerCase() === event.key.toLowerCase())
-      )) return key;
+      const bindings = readBindings(this.plugin.app, command) ?? [];
+      if (
+        bindings.some(
+          (binding) =>
+            Keymap.compileModifiers(binding.modifiers) === modifiers &&
+            (binding.code
+              ? binding.code === event.code
+              : binding.key?.toLowerCase() === event.key.toLowerCase()),
+        )
+      )
+        return key;
     }
   }
   onKey(e) {
     const v = this.view;
     if (
-      !e.composedPath().includes(v.contentDOM) ||
+      !this.ownsKey(e) ||
       v.state.readOnly ||
       e.isComposing ||
-      e.keyCode === 229 ||
-      v.composing
+      v.composing ||
+      this.compositionActive
     )
       return;
-    if (e.key === "Shift" || e.key === "AltGraph") return;
+    if (this.committed) this.afterTyping();
+    if (["Control", "Meta", "Alt"].includes(e.key)) {
+      this.releasePickFocus();
+      return;
+    }
+    if (["Shift", "AltGraph"].includes(e.key)) return;
     const eat = () => {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
+    if (e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified") {
+      const key = this.selectionKey(e);
+      if (!key || !this.focused) return;
+      this.refresh();
+      if (
+        this.from !== null &&
+        this.pick &&
+        this.shortcut(e, this.rows[this.selected], key)
+      )
+        eat();
+      return;
+    }
     const activation = this.activationBinding(e);
     if (activation) {
       eat();
-      if (!e.repeat && this.query() !== this.plugin.settings[activation]) this.activate(activation);
+      if (!e.repeat && this.profile?.id !== this.profileFor(activation)?.id)
+        this.activate(activation);
       return;
     }
     const modified = e.ctrlKey || e.altKey || e.metaKey;
@@ -478,26 +1085,45 @@ class SnippetMenu {
       this.refresh();
       if (this.from !== null && !modified) {
         const row = this.rows[this.selected];
+        if (this.shortcut(e, row)) {
+          eat();
+          return;
+        }
         if (e.key === "Enter" && (e.repeat || this.deleting)) {
           eat();
           return;
         }
-        if (["ArrowRight","ArrowLeft"].includes(e.key) && !e.shiftKey) {
+        if (["ArrowRight", "ArrowLeft"].includes(e.key) && !e.shiftKey) {
           eat();
-          const buttons=Array.from(this.popup.children[this.selected]?.querySelectorAll("button[data-action]") || []);
-          const at=buttons.indexOf(this.deleteAction?.button);
-          const next=e.key==="ArrowRight" ? Math.min(at+1,buttons.length-1) : at-1;
-          this.selectAction(row,buttons[next]);
+          const buttons = Array.from(
+            this.items.children[this.selected]?.querySelectorAll(
+              "button[data-action]",
+            ) || [],
+          );
+          const at = buttons.indexOf(this.deleteAction?.button);
+          const next =
+            e.key === "ArrowRight"
+              ? Math.min(at + 1, buttons.length - 1)
+              : at - 1;
+          this.selectAction(row, buttons[next]);
           return;
         }
         if (this.deleteAction) {
-          if (e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") {
+          if (
+            e.key === "Enter" ||
+            e.key === "Backspace" ||
+            e.key === "Delete"
+          ) {
             eat();
-            if (e.key === "Enter" && !e.repeat) void this.runAction(row,this.deleteAction.action);
+            if (e.key === "Enter" && !e.repeat)
+              void this.runAction(row, this.deleteAction.action);
             return;
           }
           this.resetDelete();
-          if (["Escape", "ArrowLeft", " "].includes(e.key)) { eat(); return; }
+          if (["Escape", "ArrowLeft", " "].includes(e.key)) {
+            eat();
+            return;
+          }
         }
         if (!e.shiftKey && (e.key === "ArrowLeft" || e.key === "Delete")) {
           eat();
@@ -505,7 +1131,9 @@ class SnippetMenu {
         }
         if (e.key === "Escape") {
           eat();
+          const from = this.from;
           this.close();
+          if (this.trail.active) this.replace(from, this.head, "");
           return;
         }
         if (e.key === "PageDown" || e.key === "PageUp") {
@@ -518,22 +1146,7 @@ class SnippetMenu {
         }
         if (["ArrowDown", "ArrowUp"].includes(e.key)) {
           eat();
-          if (!this.rows.length) return;
-          const previous = this.popup.children[this.selected];
-          previous?.classList.remove("is-selected");
-          previous?.setAttribute("aria-selected", "false");
-          this.selected =
-            (this.selected +
-              (e.key === "ArrowDown" ? 1 : -1) +
-              this.rows.length) %
-            this.rows.length;
-          if (this.selected >= this.rendered)
-            this.appendRows(this.rendered, this.selected + 1);
-          const current = this.popup.children[this.selected];
-          current.classList.add("is-selected");
-          current.setAttribute("aria-selected", "true");
-          current.scrollIntoView({ block: "nearest" });
-          this.position();
+          this.select(this.selected + (e.key === "ArrowDown" ? 1 : -1));
           return;
         }
         const mode = this.plugin.settings.confirmKey;
@@ -561,18 +1174,20 @@ class SnippetMenu {
       if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
         this.close();
     }
-    if (e.key === "Tab" && !modified && !e.shiftKey && this.stops.length) {
-      eat();
-      const anchor = this.stops.shift();
-      v.dispatch({ selection: { anchor }, scrollIntoView: true });
-      return;
+    if (e.key === "Tab" && !modified && this.trail.active) {
+      const anchor = this.trail.move(e.shiftKey);
+      if (anchor !== null) {
+        eat();
+        v.dispatch({ selection: { anchor }, scrollIntoView: true });
+        return;
+      }
     }
     if (
       ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Escape"].includes(
         e.key,
       )
     )
-      this.stops = [];
+      this.trail.clear();
     if (this.plugin.settings.characterTriggers === false) return;
     const s = v.state,
       triggers = this.triggers,
@@ -584,55 +1199,60 @@ class SnippetMenu {
     // A lone slash belongs to the existing editor. If it generated a fraction,
     // undo just that first key's changes when the user immediately types slash again.
     if (
-      e.key === "/" &&
+      fold(e.key, this.dual) === "/" &&
       pending &&
       pending.changes.length === pending.doc.length &&
       pending.changes.newLength === s.doc.length
     ) {
       eat();
-      this.stops = [];
+
       const undo = pending.changes.invert(pending.doc);
       v.dispatch({
-        changes: undo.compose(pending.docChanges),
+        changes: undo.compose(pending.docChanges(e.key)),
         selection: { anchor: pending.at + 2 },
         userEvent: "input",
       });
-      if (triggers.includes("//")) this.open(pending.at);
+      if (triggers.some((tr) => fold(tr, this.dual) === "//"))
+        this.open(pending.at);
       return;
     }
     if (!s.selection.main.empty) return;
     for (const tr of triggers) {
       const start = head - tr.length + 1;
       if (
-        e.key === tr.at(-1) &&
         start >= 0 &&
-        s.sliceDoc(start, head) === tr.slice(0, -1) &&
-        !s.sliceDoc(Math.max(0, start - 1), start).endsWith(":")
+        fold(e.key, this.dual) === fold(tr.at(-1), this.dual) &&
+        starts(s.sliceDoc(start, head) + e.key, tr, this.dual) &&
+        this.allowedAt(start)
       ) {
         eat();
-        this.stops = [];
+
         this.replace(head, head, e.key);
         this.open(start);
         return;
       }
     }
     if (
-      triggers.some((t) => t.startsWith("//")) &&
+      triggers.some((t) => starts(t, "//", this.dual)) &&
       e.key === "/" &&
-      !s.sliceDoc(Math.max(0, head - 1), head).endsWith(":")
+      this.allowedAt(head)
     ) {
       this.first = {
         at: head,
         doc: s.doc,
         changes: s.changes([]),
-        docChanges: s.changes({ from: head, insert: "//" }),
+        docChanges: (second) => s.changes({ from: head, insert: "/" + second }),
       };
     }
   }
   destroy() {
     this.win.cancelAnimationFrame(this.frame);
-    this.close();
-    this.view.contentDOM.removeEventListener("focus", this.bindInputWindow, true);
+    this.close(false);
+    this.view.contentDOM.removeEventListener(
+      "focus",
+      this.bindInputWindow,
+      true,
+    );
     this.listeners.abort();
     this.plugin.menus.delete(this);
   }

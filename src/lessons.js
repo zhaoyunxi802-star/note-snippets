@@ -86,11 +86,288 @@ function lessons(t) {
         settings.confirmKey === "space" &&
         key === " ",
       win: t(
-        "练习完成。要在日常笔记里用这套按键，可到 Note Snippets 设置的「输入与确认」修改。",
-        "Practice complete. To use these keys in your notes, change them under Typing and selection in Note Snippets settings.",
+        "练习完成。要在日常笔记里用这套按键，可到 Note Snippets 设置的「按键与编辑」修改。",
+        "Practice complete. To use these keys in your notes, change them under Controls in Note Snippets settings.",
       ),
     },
   ];
 }
 
-module.exports = { matrix, lessons };
+function topics(t) {
+  return [
+    [
+      "local",
+      t("只在这篇笔记里用", "Keep it in this note"),
+      t(
+        "先临时收录，需要时再转成通用素材。",
+        "Save locally, then promote a favorite.",
+      ),
+      "bookmark",
+    ],
+    [
+      "canvas",
+      t("在同一白板跨卡片取用", "Reuse across a canvas"),
+      t(
+        "在卡片 A 收录，在卡片 B 插入。",
+        "Save on card A and insert on card B.",
+      ),
+      "panels-top-left",
+    ],
+    [
+      "rank",
+      t("让常用符号排到前面", "Bring favorites forward"),
+      t("对比智能排序和笔记原序。", "Compare smart order with note order."),
+      "list-ordered",
+    ],
+    [
+      "pick",
+      t("用字母键选下一条", "Navigate by letter"),
+      t(
+        "在搜索与选择之间切换，试试 A 键。",
+        "Switch modes and use A to move down.",
+      ),
+      "keyboard",
+    ],
+    [
+      "slots",
+      t("为符号固定键位", "Pin a symbol to a key"),
+      t(
+        "设置独立入口，按一个字母插入 β。",
+        "Use a separate trigger and a key for β.",
+      ),
+      "layout-grid",
+    ],
+    [
+      "nest",
+      t("在积分里填写分式", "Nest a fraction"),
+      t(
+        "填完分母，再按 Tab 回到积分变量。",
+        "Return to the integral after the denominator.",
+      ),
+      "braces",
+    ],
+  ];
+}
+const integral = "\\int_0^1 $0\\,d$1",
+  fraction = "\\frac{$0}{$1}";
+function challenges(t, id) {
+  const task = (title, detail, query, check, win, extra = {}) => ({
+    title,
+    detail,
+    query,
+    check,
+    win,
+    ...extra,
+  });
+  const inserted = (body) => (a) =>
+    a.row.type === "entry" && a.row.body === body;
+  const saved = ({ row }) =>
+    row.type === "add" &&
+    row.local &&
+    row.term === "\\theta" &&
+    row.alias === "th";
+  const local = id === "local";
+  if (local || id === "canvas")
+    return [
+      task(
+        local
+          ? t("暂存一个角度符号", "Save an angle symbol")
+          : t("在卡片 A 收录", "Save on card A"),
+        local
+          ? t(
+              "练习中 //+ 表示只存到本篇。把 θ 的源码收为 th，按回车。",
+              "Here //+ saves locally. Name the source for θ th and press Enter.",
+            )
+          : t(
+              "在模拟白板的文本卡片里，用 //+ 收录 θ，别名设为 th。",
+              "In a simulated text card, use //+ to save θ as th.",
+            ),
+        "//+\\theta|th",
+        saved,
+        local
+          ? t(
+              "已存入练习笔记的本篇素材。实际使用时也可以选中文字，右键「收录到本篇」。",
+              "Saved locally. You can also right-click a selection and save to this note.",
+            )
+          : t(
+              "已收录到整张白板。下一步切换到另一张卡片。",
+              "Saved on this board. Move to a different card next.",
+            ),
+      ),
+      task(
+        local
+          ? t("转成通用素材", "Promote the snippet")
+          : t("在卡片 B 取用", "Insert on card B"),
+        local
+          ? t(
+              "搜 th，点击候选末尾的「转通用」。这次先别按回车。",
+              "Search th. Click Promote at the end of the result instead of inserting it.",
+            )
+          : t(
+              "现在是同一白板的笔记卡片。搜 th，确认「本白板」的候选。",
+              "In a Markdown card on the same board, search th and insert the Canvas result.",
+            ),
+        "//th",
+        local
+          ? (a) => a.action === "promote" && a.row.body === "\\theta"
+          : (a) => inserted("\\theta")(a) && !!a.row.source.canvas,
+        local
+          ? t(
+              "已转入通用练习笔记。本篇副本已移除。",
+              "Moved into the shared practice note and removed the local copy.",
+            )
+          : t(
+              "同一白板的卡片共享这条素材。换到另一张白板就不会带过去。",
+              "Cards on this board share θ. Other boards do not.",
+            ),
+        { promote: local },
+      ),
+      ...(local
+        ? [
+            task(
+              t("换一篇笔记再试", "Try another note"),
+              t(
+                "已切换到练习笔记 B。再搜一次 th，按回车。",
+                "In note B, search th again and press Enter.",
+              ),
+              "//th",
+              (a) => inserted("\\theta")(a) && !a.row.entry.localId,
+              t(
+                "现在其他笔记也能用 θ。实际快捷收录可在「高级功能 → 本篇与白板」设置。",
+                "θ now works across notes. Set your local trigger under Advanced → Local capture.",
+              ),
+            ),
+          ]
+        : []),
+    ];
+  if (id === "rank")
+    return [
+      task(
+        t("先用一次 γ", "Use γ once"),
+        t(
+          "原顺序为 α、β、γ。先搜 gamma 并插入，练习会记下这一次使用。",
+          "The note lists α, β, γ. Search gamma and insert it once.",
+        ),
+        "//gamma",
+        inserted("\\gamma"),
+        t(
+          "已记录一次插入。再打开搜索，看看第一条变成了什么。",
+          "One insertion recorded. Check which result now comes first.",
+        ),
+      ),
+      task(
+        t("观察顺序变化", "Compare the order"),
+        t(
+          "只输入 //。试着切换排序，最后用智能排序确认第一条 γ。",
+          "Type // alone. Compare both orders, then accept γ first in Smart order.",
+        ),
+        "//",
+        (a) =>
+          a.query === "//" &&
+          a.sort === "smart" &&
+          a.selected === 0 &&
+          inserted("\\gamma")(a),
+        t(
+          "智能排序会参考本篇使用记录。精确别名仍优先。可在「触发方案 → 日常搜索」调整。",
+          "Smart order uses this note’s history. Exact aliases still win. Change it under Profiles → Search.",
+        ),
+        { compare: true },
+      ),
+    ];
+  if (id === "pick")
+    return [
+      task(
+        t("用字母键选中 β", "Move to β with a letter"),
+        t(
+          "输入 //，按 Tab 进入选择模式，再按下方选定的字母移动到 β，回车插入。",
+          "Type //, press Tab to select, use the chosen letter to move down, then press Enter to insert β.",
+        ),
+        "//",
+        (a) => a.moved && a.pick && inserted("\\beta")(a),
+        t(
+          "选定的字母只在选择模式里移动候选。按键可在「高级功能 → 按键与排序记录」自定义。",
+          "The chosen letter navigates in selection mode. Customize it under Advanced → Keys and usage.",
+        ),
+        {},
+      ),
+      task(
+        t("让字母恢复输入", "Type the letter again"),
+        t(
+          "这次直接输入 //alpha。留在搜索模式，字母会正常输入。",
+          "Type //alpha directly. In search mode letters work normally.",
+        ),
+        "//alpha",
+        (a) => a.query === "//alpha" && !a.pick && inserted("\\alpha")(a),
+        t(
+          "现在你可以按 Tab 在输入文字与操作候选之间切换。",
+          "Tab switches between typing and selecting.",
+        ),
+      ),
+    ];
+  if (id === "slots")
+    return [
+      task(
+        t("给 β 选一个位置", "Choose a key for β"),
+        t(
+          "点一个键位绑定 β。再输入 @@ 打开独立面板，按刚才绑定的字母。",
+          "Assign β to a key below. Type @@ to open its own panel, then press the letter.",
+        ),
+        "@@",
+        (a) =>
+          a.profile === "symbols" &&
+          a.key?.toLowerCase() === a.binding &&
+          inserted("\\beta")(a),
+        t(
+          "固定键位不随排序变化。用「触发方案 → 数学符号面板」设置自己的入口和分组。",
+          "The key stays fixed. Set up your own trigger and group under Profiles → Symbols.",
+        ),
+        { slots: true },
+      ),
+    ];
+  if (id === "nest")
+    return [
+      task(
+        t("插入外层积分", "Insert the integral"),
+        t(
+          "插入积分模板。第一个空留给被积函数，第二个空留给积分变量。",
+          "Insert the integral. Its two fields are for the integrand and variable.",
+        ),
+        "//int",
+        inserted(integral),
+        t(
+          "光标已在被积函数的位置。下一步在这里再插入一个分式。",
+          "The caret is ready for a fraction inside the integral.",
+        ),
+      ),
+      task(
+        t("在光标处插入分式", "Insert a fraction inside"),
+        t(
+          "直接输入 //frac 并确认，保留已有的积分。",
+          "Type //frac here and accept it, keeping the integral.",
+        ),
+        "//frac",
+        (a) => inserted(fraction)(a) && a.text === "\\int_0^1 \\frac{}{}\\,d",
+        t(
+          "现在光标在分子。下一步试试填完分母回到外层。",
+          "The caret is in the numerator. Fill both fields next.",
+        ),
+        { keep: true },
+      ),
+      task(
+        t("填完分式，回到积分", "Return to the outer field"),
+        t(
+          "依次输入 1、Tab、2、Tab、x。第二次 Tab 会跳到外层的积分变量。",
+          "Type 1, Tab, 2, Tab, x. The second Tab returns to the outer variable.",
+        ),
+        "1 → Tab → 2 → Tab → x",
+        (a) => a.text === "\\int_0^1 \\frac{1}{2}\\,dx" && a.tabs >= 2,
+        t(
+          "积分已填好。Shift + Tab 还能回到之前的填写位置。",
+          "Complete. Shift + Tab moves back through previous fields.",
+        ),
+        { keep: true, typing: true, keys: ["1", "Tab", "2", "Tab", "x"] },
+      ),
+    ];
+  return [];
+}
+module.exports = { matrix, lessons, topics, challenges, integral, fraction };
