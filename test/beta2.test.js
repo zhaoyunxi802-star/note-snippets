@@ -122,7 +122,10 @@ test("legacy upgrade is backed up before saving and is idempotent", async () => 
   };
   const s = await load(p);
   assert.deepEqual(JSON.parse(copy), legacy);
-  assert.equal(s.advanced, false);
+  assert.equal(s.advanced, true);
+  assert.deepEqual(s.modules, { custom: false, local: false, multi: true });
+  assert.equal(s.quickOnly, false);
+  assert.equal(require("../src/profiles").profiles(s)[0].source, "all");
   assert.equal(s.compactEditor, true);
   assert.equal(s.trigger, ";;");
   await load(p);
@@ -200,4 +203,29 @@ test("legacy file-scoped local snippets round trip without granting external sou
     s.library.notes = { [bad]: items };
     assert.throws(restore);
   }
+});
+
+test("1.3.0 retains tagged-only sources without enabling unrelated features", () => {
+  const upgrade = (old) => migrate(old, "1.3.0");
+  for (const old of [
+    {},
+    { ...legacy, sourceTag: "" },
+    { ...legacy, advanced: false },
+  ]) {
+    assert.equal(upgrade(old).modules.multi, false);
+  }
+  const tagged = upgrade({ ...legacy, source: "", sourceTag: "#math" });
+  assert.equal(tagged.modules.multi, true);
+  assert.equal(tagged.quickOnly, false);
+  assert.equal(
+    reason(tagged, "other.md", () => true),
+    "tag",
+  );
+  assert.deepEqual(upgrade(tagged), tagged);
+  const beta = {
+    ...tagged,
+    quickOnly: true,
+    modules: { custom: true, local: true, multi: false },
+  };
+  assert.deepEqual(upgrade(beta), beta);
 });

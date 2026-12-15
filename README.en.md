@@ -42,7 +42,7 @@ Keep these snippets in an ordinary Markdown note. Its headings serve as **groups
 
 Shift + Enter or + selects multiple locations. Enter includes the highlighted location. Search selection uses just the marked items. Backspace on an empty query returns to the directory. All source rules still apply. Click the count next to a duplicate to choose its origin before editing.
 
-**Advanced → Multiple notes** contains everyday scope, source rules and batch tags. When disabled, only the default note is indexed. Upgrading from beta.9 restores `//@` unless it conflicts with another trigger. Existing custom shortcuts are retained.
+**Advanced → Multiple notes** contains everyday scope, source rules and batch tags. When disabled, only the default note is indexed. Upgrades from 1.2.7 keep tagged notes in the original search scope. New installations start with the default note only.
 
 Guided practice → Advanced covers custom search, local snippets and multiple notes in that order. Pick any lesson. The exercises use sample data.
 
@@ -80,7 +80,7 @@ Enable **Match Chinese and English triggers** under **Controls** or choose **Bot
 
 For a `;;` search trigger, `；；matrix` and `;；matrix` find the same matrix. A `;;;` group trigger also accepts `；；；`. Full-width characters and common Chinese punctuation are supported, including `／／` and `、、` for `//`. Local capture and custom profiles share this setting. Only triggers are matched this way. Queries, alias separators and snippet text stay intact. If two triggers would become identical, change one before enabling the option.
 
-## Optional features in 1.3.0-beta.12
+## Optional features in 1.3.0
 
 Enable Custom search, Local snippets and Multiple notes independently in **Settings → Note Snippets → Advanced**. They start off for new users. Upgrades with Advanced already on retain all three. Turning off a module keeps its data and settings.
 

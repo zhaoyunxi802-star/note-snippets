@@ -29,11 +29,25 @@ function changeBase(s, base) {
 }
 function migrateRoutes(s, saved) {
   const auto = derived(s.trigger);
-  s.quickOnly = saved.quickOnly ?? true;
+  // 1.2.x searched tagged notes with the ordinary trigger. Only migrate
+  // an actual legacy tag, never the #tp fallback on a fresh install.
+  const legacyTagged =
+    saved.schema === undefined &&
+    saved.advanced === undefined &&
+    saved.modules === undefined &&
+    saved.quickOnly === undefined &&
+    !s.advanced &&
+    typeof saved.sourceTag === "string" &&
+    !!saved.sourceTag.trim();
+  s.quickOnly = saved.quickOnly ?? !legacyTagged;
   s.showBind = saved.showBind === true;
   s.modules = Object.fromEntries(
     names.map((k) => [k, saved.modules?.[k] ?? s.advanced]),
   );
+  if (legacyTagged) {
+    s.modules.multi = true;
+    s.advanced = true;
+  }
   s.advanced = s.advanced && names.some((k) => s.modules[k]);
   s.showHints = saved.showHints ?? true;
   s.vaultTrigger = saved.vaultTrigger ?? "";
