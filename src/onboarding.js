@@ -2,6 +2,7 @@ const { t } = require("./language");
 const { lessons, matrix, integral, fraction } = require("./lessons");
 const { expand } = require("./format");
 const { keysFor, keyError, baseKeys } = require("./profiles");
+const { enabled, changeBase } = require("./features");
 const { validTriggers } = require("./config");
 const { button } = require("./settings-view");
 
@@ -144,9 +145,12 @@ function checkpoint(m) {
   if (m.stage === m.steps.length) {
     delete progress.steps[key];
     if (key === "basic") progress.basicDone = true;
-    else if (p.settings.advanced && !progress.done.includes(key))
+    else if (
+      (key === "routes" || p.settings.advanced) &&
+      !progress.done.includes(key)
+    )
       progress.done.push(key);
-  } else if (key === "basic" || p.settings.advanced)
+  } else if (key === "basic" || key === "routes" || p.settings.advanced)
     progress.steps[key] = m.stage;
   p.scheduleSave();
 }
@@ -156,10 +160,22 @@ function offer(m) {
   const s = p.settings,
     id = m.topic,
     stage = m.stage;
+  if (
+    id &&
+    !enabled(
+      s,
+      id === "routes"
+        ? "multi"
+        : ["canvas", "local"].includes(id)
+          ? "local"
+          : "custom",
+    )
+  )
+    return;
   const key = !id
     ? ["input", "separator"][stage]
-    : !s.advanced
-      ? null
+    : id === "routes" && !stage
+      ? "scope"
       : (id === "canvas" || id === "local") && !stage
         ? "local"
         : id === "rank" && stage === 1
@@ -187,7 +203,28 @@ function offer(m) {
     return () => input.value.trim();
   };
   let read;
-  if (key === "input") {
+  if (key === "scope") {
+    const mode = field(
+      t("日常搜索范围", "Everyday scope"),
+      s.quickOnly ? "quick" : "all",
+      [
+        ["quick", t("默认笔记与临时素材", "Default + local")],
+        ["all", t("全部已启用来源", "All enabled sources")],
+      ],
+    );
+    el.createDiv({
+      cls: "ns-help",
+      text: t(
+        "未选默认笔记时，先查全部来源。练习始终使用示例按键。",
+        "Without a default note, all sources are searched. Practice uses sample keys.",
+      ),
+    });
+    const path = field(t("路径搜索", "Path search"), s.locationTrigger);
+    read = (next) => {
+      next.quickOnly = mode() === "quick";
+      next.locationTrigger = path();
+    };
+  } else if (key === "input") {
     el.createDiv({
       cls: "ns-help",
       text: t(
@@ -210,23 +247,25 @@ function offer(m) {
       ["enter", t("回车", "Enter")],
       ["space", t("空格", "Space")],
     ]);
-    read = (next) =>
-      Object.assign(next, {
-        trigger: trigger(),
-        browseTrigger: browse(),
+    read = (next) => {
+      const updated = changeBase(next, trigger());
+      Object.assign(next, updated, {
+        browseTrigger:
+          browse() === s.browseTrigger ? updated.browseTrigger : browse(),
         confirmKey: confirm(),
         dualTriggers: dual() === "both",
         characterTriggers: s.characterTriggers !== false,
       });
+    };
   } else if (key === "separator") {
     const alias = field(t("别名分隔符", "Alias separator"), s.aliasSeparator);
     read = (next) => (next.aliasSeparator = alias());
   } else if (key === "local") {
     const local = field(
-      t("本篇与白板收录", "Local capture"),
-      s.localTrigger || (s.trigger || "//") + "+",
+      t("本篇与白板搜索及收录", "Search and save locally"),
+      s.hereTrigger,
     );
-    read = (next) => (next.localTrigger = local());
+    read = (next) => (next.hereTrigger = local());
   } else if (key === "rank") {
     const sort = field(
       t("日常搜索排序", "Search order"),
@@ -271,13 +310,43 @@ function offer(m) {
       return;
     }
     const trigger = field(t("独立入口", "Trigger"), "@@");
-    const which = field(t("选择真实素材", "Choose a snippet"), "", [
-      ["", t("请选择", "Select")],
-      ...entries.map((e, i) => [
-        String(i),
-        (e.alias || e.body).slice(0, 35) + " · " + e.source.path,
-      ]),
-    ]);
+    const limited = entries.length > 80;
+    const search = limited
+      ? fields.createEl("input", {
+          attr: {
+            type: "search",
+            placeholder: t("搜原文、别名或路径", "Text, alias or path"),
+          },
+        })
+      : null;
+    const which = field(t("选择真实素材", "Choose a snippet"), "", []);
+    const select = fields.querySelector("select");
+    const repaint = () => {
+      const query = search?.value.trim().toLowerCase();
+      select.replaceChildren();
+      select.createEl("option", {
+        text: limited
+          ? t("最多显示 80 条，请先筛选", "Showing up to 80. Type to narrow.")
+          : t("请选择", "Select"),
+        attr: { value: "" },
+      });
+      for (let i = 0; i < entries.length && select.options.length <= 80; i++) {
+        const e = entries[i];
+        if (
+          query &&
+          ![e.alias, e.body, e.source.path].some((x) =>
+            x?.toLowerCase().includes(query),
+          )
+        )
+          continue;
+        select.createEl("option", {
+          text: (e.alias || e.body).slice(0, 35) + " · " + e.source.path,
+          attr: { value: String(i) },
+        });
+      }
+    };
+    if (search) search.oninput = repaint;
+    repaint();
     const letter = m.binding;
     el.createDiv({
       text:

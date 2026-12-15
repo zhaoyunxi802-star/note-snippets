@@ -1,4 +1,5 @@
 const { fold, starts } = require("./triggers");
+const { enabled } = require("./features");
 const { candidates } = require("./search");
 const { scopeKey, searchKey } = require("./format");
 
@@ -14,7 +15,39 @@ const baseKeys = {
 };
 const builtin = ["search", "browse"];
 function profiles(s) {
-  if (s.advanced === false)
+  const routes = baseProfiles(s);
+  if (s.quickOnly !== undefined) {
+    if ((s.quickOnly || !enabled(s, "multi")) && s.source)
+      routes[0].source = "quick";
+    const extras = [
+      ["nsVault", "vaultTrigger", "全部来源", "All sources"],
+      [
+        "nsLocation",
+        "locationTrigger",
+        "按笔记或文件夹查找",
+        "Notes and folders",
+      ],
+      ["nsHere", "hereTrigger", "本篇或本白板", "This note or canvas"],
+    ];
+    for (const [id, trigger, zh, en] of extras) {
+      if (!enabled(s, id === "nsHere" ? "local" : "multi")) continue;
+      if (routes.some((p) => p.id === id)) continue;
+      routes.push({
+        id,
+        trigger: s[trigger] || "",
+        zh,
+        en,
+        source: id === "nsHere" ? "local" : "all",
+        sort: id === "nsHere" ? "recent" : "original",
+        mode: "search",
+        route: true,
+      });
+    }
+  }
+  return routes;
+}
+function baseProfiles(s) {
+  if (!enabled(s, "custom"))
     return [
       {
         id: "search",
@@ -73,6 +106,9 @@ function triggerConflict(s, p) {
     s.trigger,
     s.browseTrigger,
     s.localTrigger,
+    s.vaultTrigger,
+    s.locationTrigger,
+    s.hereTrigger,
     ...(s.profiles || []).filter((o) => o.id !== p.id).map((o) => o.trigger),
   ];
   return existing.some(
@@ -293,49 +329,53 @@ function rankRows(rows, p, lib, path, raw, now = Date.now()) {
     .sort((a, b) => a.rank - b.rank || b.value - a.value || a.i - b.i)
     .map((x) => x.row);
 }
-function findRows(plugin, p, owner, raw, scope, browse = false) {
+function findRows(
+  plugin,
+  p,
+  owner,
+  raw,
+  scope,
+  browse = false,
+  unbounded = false,
+  within = null,
+) {
   const path = typeof owner === "string" ? owner : owner?.path;
   const s = plugin.settings,
     lib = plugin.library;
-  if (!lib || s.advanced === false)
+  const base = within ?? plugin.index;
+  if (p.source === "quick") {
+    const file = plugin.app?.vault?.getFileByPath?.(s.source);
+    within =
+      plugin.sources?.get(file)?.indexed ??
+      sourceIndex(base, [], { source: "default" }, s);
+  }
+  if ((!lib || s.advanced === false) && !p.route)
     return candidates(
-      plugin.index,
+      within ?? base,
       raw,
       browse,
       s.aliasSeparator,
       scope,
       plugin.writable?.bind(plugin),
     );
-  if (p.id === "localSave") {
-    const sep = s.aliasSeparator;
-    let split = -1,
-      wiki = false;
-    for (let i = 0; i < raw.length; i++) {
-      if (raw.startsWith("[[", i)) wiki = true;
-      if (raw.startsWith("]]", i)) wiki = false;
-      if (!wiki && raw[i - 1] !== "\\" && raw.startsWith(sep, i)) {
-        split = i;
-        break;
-      }
-    }
-    const term = (split < 0 ? raw : raw.slice(0, split)).trim();
-    return term && path
-      ? [
-          {
-            type: "add",
-            local: true,
-            term,
-            alias: split < 0 ? "" : raw.slice(split + sep.length).trim(),
-            path: [],
-          },
-        ]
-      : [];
-  }
   // A Markdown card also sees its own note. New captures belong to the board.
-  const local = localEntries(lib, path);
-  if (owner?.canvas && owner.note?.path && owner.note.path !== path)
+  const local = !lib || !enabled(s, "local") ? [] : localEntries(lib, path);
+  if (
+    lib &&
+    enabled(s, "local") &&
+    !(p.route && p.id === "nsHere") &&
+    owner?.canvas &&
+    owner.note?.path &&
+    owner.note.path !== path
+  )
     local.push(...localEntries(lib, owner.note.path));
-  const idx = sourceIndex(plugin.index, local, p, s);
+  const idx = sourceIndex(
+    within ?? base,
+    p.route && p.source !== "local" ? [] : local,
+    p.source === "quick" ? { source: "all" } : p,
+    s,
+  );
+  const localSearch = p.id === "nsHere" || p.id === "localSave";
   const initial = !raw.trim() && !browse;
   const ordinary = builtin.includes(p.id);
   let rows;
@@ -356,6 +396,11 @@ function findRows(plugin, p, owner, raw, scope, browse = false) {
         return;
       rows.push({ ...asRow(e), slot: i });
     });
+  } else if (initial && p.route && p.source !== "local") {
+    const top = candidates(idx, "", true, s.aliasSeparator);
+    rows = top.concat(
+      idx.entries.filter((e) => !e.path.length).map((e) => asRow(e)),
+    );
   } else if (initial && !ordinary) {
     rows = idx.entries.map((e) => asRow(e));
   } else if (initial && p.sort === "smart") {
@@ -370,13 +415,19 @@ function findRows(plugin, p, owner, raw, scope, browse = false) {
       browse,
       s.aliasSeparator,
       scope,
-      ordinary ? plugin.writable.bind(plugin) : undefined,
+      localSearch && path
+        ? (file) => file.path === path
+        : ordinary
+          ? plugin.writable?.bind(plugin)
+          : undefined,
+      localSearch && path ? "local" : ordinary ? "default" : false,
     );
-    if (!ordinary) rows = rows.filter((r) => r.type !== "add");
+    if (p.id === "search" && s.quickOnly)
+      rows = rows.filter((r) => r.type !== "add" || !!s.source);
   }
   if (p.sort !== "fixed" && p.sort !== "original" && rows.length > 1)
     rows = rankRows(rows, p, lib, path, raw);
-  return p.limit ? rows.slice(0, p.limit) : rows;
+  return !unbounded && p.limit ? rows.slice(0, p.limit) : rows;
 }
 module.exports = {
   baseKeys,

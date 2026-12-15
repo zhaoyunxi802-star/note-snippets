@@ -1,5 +1,4 @@
-const { readBindings, label } = require("./hotkeys");
-const { Platform } = require("obsidian");
+const { shortcutButton } = require("./hotkeys");
 const { starts } = require("./triggers");
 const { Modal, Setting, Notice, FuzzySuggestModal } = require("obsidian");
 const {
@@ -171,8 +170,8 @@ class ProfileModal extends Modal {
         t("留空仅用命令或快捷键", "Blank for command only"),
       ).setDesc(
         t(
-          "保存后在「按键与编辑 → 快捷键」选择此方案进行绑定。",
-          "After saving, select the profile in Controls → Hotkeys.",
+          "保存后在方案旁设置快捷键。",
+          "After saving, use Set hotkey beside the profile.",
         ),
       );
       choose(
@@ -378,17 +377,19 @@ class ProfileModal extends Modal {
     icon(el, "arrow-right");
     el.createSpan({
       text:
-        p.source === "group"
-          ? p.group || t("指定分组", "Group")
-          : p.source === "local"
-            ? t("本篇", "This note")
-            : p.source === "file"
-              ? p.file || t("来源笔记", "Source note")
-              : p.source === "default"
-                ? t("默认笔记", "Default note")
-                : p.id === "browse"
-                  ? t("分组", "Groups")
-                  : t("全部素材", "All snippets"),
+        p.source === "quick"
+          ? t("默认与临时素材", "Default + local")
+          : p.source === "group"
+            ? p.group || t("指定分组", "Group")
+            : p.source === "local"
+              ? t("本篇", "This note")
+              : p.source === "file"
+                ? p.file || t("来源笔记", "Source note")
+                : p.source === "default"
+                  ? t("默认笔记", "Default note")
+                  : p.id === "browse"
+                    ? t("分组", "Groups")
+                    : t("全部素材", "All snippets"),
     });
     icon(el, "arrow-right");
     el.createSpan({
@@ -443,6 +444,7 @@ class ProfileModal extends Modal {
         );
       if (builtin.includes(p.id)) {
         const { id, trigger, ...opts } = p;
+        if (opts.source === "quick") delete opts.source;
         s[id === "search" ? "primary" : "browser"] = opts;
       } else {
         if (
@@ -554,24 +556,18 @@ function profileSettings(tab, el) {
         : p.id === "browse"
           ? "browse-snippet-headings"
           : "profile-" + p.id;
-    const shortcuts = readBindings(plugin.app, plugin.manifest.id + ":" + cmd);
+
     const row = new Setting(group)
       .setName(title(p))
       .setDesc(
         [
           sorts()[p.sort],
-          shortcuts === null
-            ? t("快捷键无法读取", "Hotkeys unavailable")
-            : shortcuts.length
-              ? shortcuts
-                  .map((k) => label(k, Platform?.isMacOS || Platform?.isIosApp))
-                  .join(" / ")
-              : t("未设快捷键", "No hotkey"),
           p.mode === "pick"
             ? t("打开即选", "Select first")
             : t("打开后搜索", "Type to search"),
         ].join("  ·  "),
       );
+    if (!core && p.enabled !== false) shortcutButton(plugin, row, cmd);
     const badge = row.settingEl.createDiv({ cls: "ns-badge" });
     row.settingEl.prepend(badge);
     keys(badge, [

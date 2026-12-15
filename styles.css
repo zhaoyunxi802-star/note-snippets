@@ -344,14 +344,174 @@
 
 
 
-.ns-settings .ns-hotkeys{border:1px solid var(--background-modifier-border);border-radius:var(--ns-radius);margin:8px 0 18px;overflow:hidden}
-.ns-settings button.ns-hotkey-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 16px;width:100%;min-height:42px;text-align:start;padding:8px 12px;gap:8px;background:none;color:var(--text-normal);border-radius:0;overflow-wrap:anywhere}
-.ns-settings button.ns-hotkey-row+button.ns-hotkey-row{border-top:1px solid var(--background-modifier-border)}
-.ns-settings button.ns-hotkey-row:focus-visible{outline-offset:-2px}
-.ns-settings button.ns-hotkey-row:disabled{opacity:1;color:var(--text-muted)}
-.ns-settings .ns-hotkey-row :is(small,.ns-icon,.ns-bindings>span){color:var(--text-muted);font-weight:400}
-.ns-settings .ns-command small{display:block;margin-top:2px}
-.ns-settings .ns-bindings{display:flex;justify-content:end;flex-wrap:wrap;gap:4px;text-align:end}
-.ns-settings .ns-bindings kbd{white-space:normal;max-width:100%;overflow-wrap:anywhere;color:var(--text-accent);background:var(--ns-tint)}
-
+.ns-settings .ns-shortcut-line .setting-item-control{flex-wrap:wrap;gap:6px}
+.ns-settings .ns-shortcut-line input[type=text]{width:7em;max-width:100%}
+.ns-settings .ns-shortcut-line button:not(.mod-cta){font-size:var(--font-ui-small);color:var(--text-muted);max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.note-snippets-menu .ns-bar .ns-crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:3px;color:var(--text-muted);min-width:0;overflow-wrap:anywhere;font-size:var(--font-ui-small)}
+.note-snippets-menu .ns-bar .ns-crumbs button{background:none;box-shadow:none;padding:0 4px;max-width:12em;overflow:hidden;text-overflow:ellipsis}
+.note-snippets-menu .ns-local.ns-frequent{color:var(--text-accent)}
 .ns-pick-focus{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none}
+
+/* A settings tab is a query container. A flex modal needs its own definite width. */
+.modal.ns-review-dialog{width:min(44rem,94vw);max-height:90vh;max-height:90dvh}
+.modal.ns-review-dialog .modal-content.ns-settings{container-type:normal;box-sizing:border-box;width:100%;max-width:100%;min-width:0;min-height:0;align-self:stretch;margin:0;display:flex;flex-direction:column;overflow:auto}
+.ns-review-dialog .ns-settings>:not(.ns-review-list){flex:none}
+.ns-settings .ns-review-nav{justify-content:space-between;margin:10px 0 4px;min-width:0}
+.ns-settings .ns-review-nav>input[type=search]{flex:1 1 14rem;min-width:0;max-width:100%;width:100%}
+.ns-settings .ns-review-pages{display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:var(--ns-small);font-variant-numeric:tabular-nums}
+.ns-settings .ns-review-pages>span{color:var(--text-muted);white-space:nowrap}
+.ns-settings .ns-review-list{box-sizing:border-box;width:100%;min-width:0;overscroll-behavior:contain;min-height:0}
+.ns-review-dialog .ns-review-list{flex:0 1 auto;max-height:48vh;min-height:min(60px,14vh)}
+.ns-settings .ns-review-line {white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;line-height:1.5}
+.ns-review-dialog .ns-review-actions{justify-content:flex-end;margin:8px 0 0}
+.ns-review-dialog .ns-btn{white-space:nowrap;flex-shrink:0}
+.ns-review-dialog .ns-review-actions small{margin-inline-end:auto;color:var(--text-muted)}
+
+.note-snippets-menu .ns-bar button.ns-source-button{display:inline-flex;gap:.55em;max-width:min(32rem,65vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;justify-content:start;color:var(--text-accent);direction:ltr}
+.note-snippets-menu .ns-source-panel{width:min(30rem,calc(100vw - 24px));font-size:var(--font-ui-small)}
+.note-snippets-menu .ns-source-query{flex:1;min-width:0}
+.note-snippets-menu .ns-source-panel button{box-shadow:none;background:transparent;color:var(--text-normal);font-size:inherit;padding:.35em .6em}
+.note-snippets-menu .ns-source-nav{display:flex;align-items:center;gap:.35em;padding:.3em 0}
+.note-snippets-menu .ns-source-nav small{flex:1;text-align:end;color:var(--text-muted)}
+.note-snippets-menu .ns-source-list{overflow:auto;max-height:min(44vh,calc(var(--snippet-room,72vh) - 7rem));position:relative;overscroll-behavior:contain}
+.note-snippets-menu .ns-source-list button{width:100%;display:block;text-align:start;height:auto;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.note-snippets-menu .ns-source-list small{margin-inline-start:.6em;color:var(--text-accent)}
+.note-snippets-menu .ns-source-list span{display:block;color:var(--text-muted);font-size:var(--font-ui-smaller)}
+.note-snippets-menu .ns-source-panel button:is(.is-selected,:hover){background:var(--background-modifier-hover)}
+
+/* Quick routes and the source directory */
+.note-snippets-menu .ns-scope-hint,.note-snippets-menu .ns-location-detail,.note-snippets-menu .ns-location-path{font-size:var(--font-ui-smaller);color:var(--text-muted)}
+.note-snippets-menu .ns-bar .ns-scope-link{max-width:min(28rem,70vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-accent)}
+.note-snippets-menu .ns-location{gap:.7rem;padding:.5rem .7rem;max-width:min(40rem,calc(100vw - 22px));min-width:min(25rem,calc(100vw - 22px))}
+.note-snippets-menu .ns-location-label{flex:1;min-width:0;overflow-wrap:anywhere}
+.note-snippets-menu .ns-location-path{display:block;margin-top:.15em;overflow-wrap:anywhere}
+.note-snippets-menu .ns-location-detail,.note-snippets-menu .ns-file-tag{max-width:min(12rem,28vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note-snippets-menu .ns-check-location,.note-snippets-menu .ns-shared{cursor:pointer;border-radius:5px;color:var(--text-accent);background:var(--background-secondary);padding:.18rem .5rem}
+.note-snippets-menu .ns-check-location:hover,.note-snippets-menu .ns-shared:hover{background:var(--background-modifier-hover)}
+.note-snippets-menu .ns-items button.note-snippets-delete[data-action="delete"]{margin-inline-start:0}
+.note-snippets-menu .ns-items button.note-snippets-delete:first-of-type{margin-inline-start:auto}
+.ns-field-tip{pointer-events:none;position:fixed;z-index:var(--layer-popover,300);padding:3px 9px;border-radius:6px;background:var(--background-secondary);border:1px solid var(--background-modifier-border);color:var(--text-muted);font-size:var(--font-ui-smaller);box-shadow:var(--shadow-s)}
+.ns-settings .ns-bind-field{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0}
+.ns-settings .ns-bind-field :is(input,select){max-width:60%;min-width:0}
+.ns-review-dialog .ns-help{overflow-wrap:anywhere}
+.ns-lab .ns-lab-tabs{max-width:100%}
+
+
+/* Source search has a single scrolling region. The search field and controls stay put. */
+.note-snippets-menu:has(> .ns-source-panel){overflow:hidden;overscroll-behavior:contain}
+.note-snippets-menu .ns-source-panel{display:flex;flex-direction:column;max-height:min(65vh,calc(var(--snippet-room,72vh) - 12px));min-width:0}
+.note-snippets-menu .ns-source-panel>.ns-bar,.note-snippets-menu .ns-source-nav{position:static;flex:none}
+.note-snippets-menu .ns-source-panel .ns-source-list{min-height:0;max-height:none;flex:1 1 auto;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.note-snippets-menu .ns-source-list button{flex:none;min-height:2.8em}
+.modal.note-snippets-practice.ns-lab{width:min(740px,95vw);max-height:94vh;max-height:94dvh}
+.modal.note-snippets-practice.ns-lab .modal-content{box-sizing:border-box;width:100%;margin:0;min-width:0;min-height:0;max-width:100%;overflow-y:auto;overscroll-behavior:contain;scroll-padding-bottom:4rem}
+.ns-lab .practice-candidates .note-snippets-menu{max-height:min(34vh,19rem);box-sizing:border-box;width:100%;overflow-x:hidden}
+.ns-lab .practice-candidates .note-snippets-menu:has(>.ns-source-panel){max-height:none;overflow:hidden}
+.ns-lab .practice-candidates .ns-source-panel{width:100%;max-height:clamp(11rem,38vh,21rem)}
+.ns-lab .ns-source-list button{line-height:1.32;padding:.32em .6em}
+.ns-lab .ns-source-nav button,.ns-lab .ns-source-panel .ns-bar button{height:1.8em;padding:0 .55em}
+.ns-lab .ns-source-nav{padding:.12rem .3rem}
+.ns-lab .ns-source-panel .ns-bar{padding:.22rem .35rem}
+.ns-lab .practice-actions{background:var(--background-primary);position:sticky;bottom:-1px;z-index:3;padding:9px 0;margin:8px 0 0}
+.ns-lab .ns-location{min-width:0;max-width:100%}
+@media (max-height:780px){
+ .ns-lab .ns-lab-header,.ns-lab .ns-lab-progress,.ns-lab .ns-lab-copy{margin-bottom:5px}
+ .ns-lab .ns-lab-query{padding:6px 9px;margin:5px 0}
+ .ns-lab .ns-lab-buttons{margin-top:4px}
+ .ns-lab .practice-editor{min-height:34px;padding-block:4px}
+ .ns-lab .practice-feedback:not(:empty),.ns-lab details{margin-block:.3em}
+}
+.note-snippets-menu .ns-items .ns-location{gap:.55em;padding-inline-start:calc(.45em + var(--ns-level,0)*min(1.1em,3vw))}
+.note-snippets-menu .ns-location .ns-depth{font:500 .76em var(--font-monospace);padding:.15em .35em;color:var(--text-muted);background:var(--background-secondary);border-radius:4px;flex:none}
+.note-snippets-menu .ns-folder .ns-depth{color:var(--text-accent);cursor:pointer}
+.note-snippets-menu .ns-folder .ns-location-label>:first-child{font-weight:var(--font-semibold,600)}
+.note-snippets-menu .ns-note .ns-location-label>:first-child{color:var(--text-normal)}
+.note-snippets-menu .ns-location:not([data-depth="1"]) .ns-location-label{padding-inline-start:.55em;border-inline-start:2px solid var(--background-modifier-border)}
+.note-snippets-menu .ns-bar .ns-up{color:var(--text-accent)}
+.note-snippets-menu .ns-breadcrumb{font-size:var(--font-ui-smaller);color:var(--text-muted);overflow-wrap:anywhere;flex:1 0 100%}
+.note-snippets-menu .ns-bar .ns-scope-hint{white-space:normal}
+.note-snippets-menu .ns-bar small:empty{display:none}
+.note-snippets-menu .ns-bar:has(.ns-scope-hint){gap:.4em}
+.ns-bind-dialog .ns-bind-entry{padding:10px 12px;background:var(--background-secondary);border-radius:8px;margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:12vh;overflow:auto}
+.ns-bind-dialog .ns-bind-shortcuts{display:flex;align-items:center;gap:.6em;flex-wrap:wrap;margin:8px 0;color:var(--text-muted);font-size:var(--font-ui-small)}
+.ns-bind-dialog .ns-bind-shortcuts kbd{color:var(--text-normal)}
+.ns-bind-dialog .ns-bind-summary{color:var(--text-accent);font-size:var(--font-ui-small);margin-top:8px;overflow-wrap:anywhere}
+.ns-bind-dialog .ns-bind-field input,.ns-bind-dialog .ns-bind-field select{font:inherit;width:55%}
+.ns-bind-dialog .ns-bind-field input[data-slot]{font-family:var(--font-monospace)}
+.ns-bind-dialog .ns-bind-msg{font-size:var(--font-ui-small);color:var(--text-error);min-height:1.5em;overflow-wrap:anywhere}
+
+.ns-bind-dialog .ns-bind-field[hidden]{display:none!important}
+.ns-settings .ns-binding-line {display:grid; grid-template-columns:minmax(0,1fr) 4em;gap:1em;align-items:center;padding:8px 0;border-bottom:1px solid var(--background-modifier-border);}
+.ns-settings .ns-binding-line .ns-check {white-space:normal;overflow-wrap:anywhere;min-width:0;}
+.ns-settings .ns-binding-line input[type=text] {width:100%;text-align:center;}
+.ns-lab-catalog .ns-topic-group {grid-column:1/-1;color:var(--text-muted);font-size:var(--font-ui-small);margin-top:6px;}
+.ns-settings .ns-advanced-nav.ns-secondary-nav {background:transparent;gap:10px;margin:0 0 12px;padding:0;border-radius:0;border-bottom:1px solid var(--background-modifier-border);}
+.ns-settings .ns-secondary-nav .ns-btn {flex:0 1 auto;font-size:var(--font-ui-small);border-radius:0;padding:0 6px;border-bottom:2px solid transparent;}
+.ns-settings .ns-secondary-nav .ns-btn[aria-current] {background:transparent;box-shadow:none;color:var(--interactive-accent);border-bottom-color:currentColor;}
+
+/* The source picker stays aligned to the start of the query. */
+.note-snippets-menu.ns-route {
+  width: min(38rem, calc(100vw - 12px));
+  max-height: min(26rem, 60vh, var(--snippet-room, 60vh));
+  scrollbar-gutter: stable;
+}
+.note-snippets-menu.ns-route .ns-items { min-width: 0; }
+.note-snippets-menu.ns-route .ns-bar .ns-crumbs {
+  flex: 1 1 9rem;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.note-snippets-menu.ns-route .ns-crumbs button { flex: none; }
+.note-snippets-menu.ns-route .ns-route-help {
+  display: block;
+  position: sticky;
+  bottom: -4px;
+  background: var(--background-primary);
+  border-top: 1px solid var(--background-modifier-border);
+  padding: .42em .65em;
+}
+.note-snippets-menu.ns-route .ns-items .ns-location {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.6em;
+  padding-block: .38em;
+}
+.note-snippets-menu.ns-route .ns-location .ns-location-label {
+  border: 0;
+  padding: 0;
+}
+.note-snippets-menu.ns-route .ns-location-label > span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note-snippets-menu.ns-route .ns-path-icon {
+  display: flex;
+  color: var(--text-muted);
+  --icon-size: 1em;
+}
+.note-snippets-menu.ns-route .ns-folder .ns-path-icon { color: var(--text-accent); }
+.note-snippets-menu.ns-route .ns-search-dir {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-accent);
+  border-radius: var(--radius-s);
+  padding: .25em .5em;
+  white-space: nowrap;
+}
+.note-snippets-menu.ns-route .ns-search-dir:hover { background: var(--background-modifier-hover); }
+.note-snippets-menu.ns-route .ns-check-location { order: 1; }
+@media (hover: hover) {
+  .note-snippets-menu.ns-route .ns-location:not(:hover,.is-selected) :is(.ns-search-dir,.ns-check-location:not(.is-marked)) { visibility: hidden; }
+  .note-snippets-menu.ns-route .suggestion-item:not(:hover,:focus-within) .note-snippets-delete:not(.is-armed) { opacity: 0; }
+}
+.note-snippets-menu.ns-route .ns-items .suggestion-item.is-selected {
+  background: var(--background-modifier-hover);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
+  box-shadow: inset 3px 0 var(--interactive-accent);
+}
+.note-snippets-menu.ns-route .note-snippet-preview { min-width: 0; max-height: min(12rem,30vh); overflow: auto; }
+.note-snippets-menu.ns-route .ns-bar .ns-mode-label { color: var(--text-accent); font-weight: 600; }
+.note-snippets-menu.ns-path-mode .ns-bar .ns-mode-label { color: var(--text-normal); background: var(--background-secondary); }

@@ -14,19 +14,51 @@ Keep these snippets in an ordinary Markdown note. Its headings serve as **groups
 
 ## Try it in a practice note
 
-1. **Preview 1.3.0-beta.5** is available on [GitHub Releases](https://github.com/zhaoyunxi802-star/note-snippets/releases/tag/1.3.0-beta.5). For a separate install, extract `Note-Snippets-Preview-1.3.0-beta.5.zip` into `.obsidian/plugins/note-snippets-preview/`, reload Obsidian and enable **Note Snippets Preview**. Disable the stable plugin in this vault first to avoid overlapping triggers. The preview has its own settings. To test an in-place upgrade, back up `.obsidian/plugins/note-snippets/` and replace only `main.js`, `manifest.json` and `styles.css` with the individual assets. For the stable release, install **Note Snippets** from [Community plugins](https://community.obsidian.md/plugins/note-snippets).
+1. For manual installation, copy `main.js`, `manifest.json` and `styles.css` into your vault’s `.obsidian/plugins/note-snippets/`. Reload Obsidian and enable **Note Snippets** in Community plugins.
 2. Open **Settings → Note Snippets → Overview**. Try a search and click **Insert** to see the source and caret position. The preview uses your snippets or a built-in sample and leaves notes and usage history untouched. Click **Guided practice** or run **Note Snippets: Start guided practice** from the command palette. Insert a matrix, save a formula, create nested groups, retrieve a formula using a group shortcut, then change the trigger and confirmation key. The temporary note is discarded when you close the tutorial.
-3. To use it in your vault, open **Library → Default → Create a sample note → Create and select**, or use **Choose note** to pick an existing note by path. From another note, type `//matrix` to try the sample, or search for content from your own note.
+3. To use it in your vault, open **Default note → Create a sample note → Create and select**, or use **Choose note** to pick an existing note by path. From another note, type `//matrix` to try the sample, or search for content from your own note.
 
-**Guided practice → Essentials** has five steps. Type the command yourself or choose **Fill example** and accept a result. Retry restores the current step. Only Apply & continue saves preferences. Skip keeps current values. The plugin remembers completed steps and discards practice content.
+**Guided practice → Default note** has five steps. Type the command yourself or choose **Fill example** and accept a result. Retry restores the current step. Only Apply & continue saves preferences. Skip keeps current values. The plugin remembers completed steps and discards practice content.
 
-**Guided practice → Advanced** offers six independent scenarios. Save for one note and promote to shared use, retrieve an item across simulated canvas cards, compare Smart with Original order, switch from typing to letter navigation, bind β to a key, or nest a fraction inside an integral. Each uses its own sample data.
+**Guided practice → Advanced** offers seven independent scenarios. Save for one note and promote to shared use, retrieve an item across simulated canvas cards, compare Smart with Original order, switch from typing to letter navigation, bind β to a key, or nest a fraction inside an integral. Each uses its own sample data.
+
+## Navigate and bind from the keyboard
+
+- Enable Advanced → Multiple notes and type `//@`. An empty query lists the current level. Type a name, path or alias to search descendants. Enter or Right opens a folder or searches a note. Left or a breadcrumb takes you back.
+- Shift + Enter marks locations. Ctrl/Cmd + Enter searches marked locations. Choose source retains the query. All sources expands the scope.
+- After enabling binding under Advanced → Custom search → Key bindings, press Ctrl + Shift + B on an eligible snippet, type a letter or digit, and press Enter. Up and Down switch panels. Tab edits a new trigger. With the compact editor, type `;; e` for a new trigger and key or enter one key to accept the suggested trigger.
+- Ctrl + Shift + E edits a writable item. Ctrl/Cmd + Enter saves. Esc cancels. Left first exits a selected row action.
+
+## Start with a search scope
+
+| Goal | Example | Next step |
+| --- | --- | --- |
+| Everyday insertion | `//set` | Search the default note and local captures. Click All to keep your query and expand the search. |
+| Browse headings | `///` | Press Enter to open a group. |
+| Search across notes | `//matrix` | Click All sources or Choose source. |
+| Choose a note | `//@algebra` | Press Enter to search this note, then type a keyword. |
+| Choose a folder | `//@Math` | Select Math. Enter lists children. Ctrl/Cmd + Enter searches the folder. |
+| Save and reuse locally | `//.eps` | Search this note or canvas. Press Enter to save a missing snippet. |
+
+Shift + Enter or + selects multiple locations. Enter includes the highlighted location. Search selection uses just the marked items. Backspace on an empty query returns to the directory. All source rules still apply. Click the count next to a duplicate to choose its origin before editing.
+
+**Advanced → Multiple notes** contains everyday scope, source rules and batch tags. When disabled, only the default note is indexed. Upgrading from beta.9 restores `//@` unless it conflicts with another trigger. Existing custom shortcuts are retained.
+
+Guided practice → Advanced covers custom search, local snippets and multiple notes in that order. Pick any lesson. The exercises use sample data.
+
+With suggestion binding on, click Bind beside a snippet and choose a panel and a free letter or digit. During field navigation a counter briefly shows your position, including the final exit when present.
+
+**Advanced → Custom search → Key bindings** lets you enable the Bind action (off by default) and Ctrl/Cmd + Shift + B. Existing bindings stay active. Filter by profile, text or key. Check items to unbind, or edit keys to swap or reassign. Review before applying. Notes stay unchanged.
+
+## Narrow results to one note
+
+Type `//matrix`, click All sources, then Choose source. Select a note to keep `//matrix` with its source above the list. You can also type `//@Math/Lecture one.md/matrix` directly. Inserting replaces the whole query. `//group/text` still works in the default note.
 
 ## Library and transfer
 
 The default note stays connected. Pick Tag + allowlist, Allowlist only, or Vault except blocklist. Blocked extra notes are always excluded. Folder rules can include descendants and match new notes. Preview the scope before applying. Indexing a whole vault can be expensive.
 
-Batch tags edits only the tags property. Inline tags stay in place. Undo the latest batch before reloading the plugin. Conflicting changes are skipped. With Advanced enabled, manage note and canvas snippets in Library → Local.
+Batch tags edits only the tags property. Inline tags stay in place. Undo the latest batch before reloading the plugin. Conflicting changes are skipped. With Advanced enabled, manage note and canvas snippets in Advanced → Local snippets.
 
 Under Overview → Backup and transfer, export preferences or a full backup with local snippets, usage and lesson progress. Imports keep existing local data unless explicitly selected. Backups before upgrades and imports are in the plugin’s backups folder. Source files and Obsidian hotkeys are separate.
 
@@ -34,13 +66,13 @@ Under Overview → Backup and transfer, export preferences or a full backup with
 
 Under **Controls**, clear either the search or group trigger independently. For example, leave search blank and keep `;;;` for browsing. Typing `;;` no longer opens search. Use **Search snippets** from the command palette or assign it a hotkey. Turning off character triggers pauses all typed shortcuts and keeps your saved triggers.
 
-**Controls → Hotkeys** shows every binding and labels commands with no hotkey as **Unassigned**. Select a command to edit its bindings in Obsidian. Returning refreshes the list for this vault. Enable an inactive profile before editing its hotkeys. Saving a selection locally requires Advanced and a text selection.
+Click the shortcut beside a trigger to edit it in Obsidian Settings → Hotkeys. Search for Note Snippets there for all commands. Path and global searches have no default hotkey. Changing the main trigger to `--` updates stock routes to `---`, `--.` and `--@`. Blank and customized routes stay fixed.
 
 With a blank search trigger, click **Search snippets** in the guided practice before typing the example. Practice leaves your Obsidian hotkeys unchanged.
 
 ## Navigate with letters while a Chinese IME is active
 
-Under Advanced → Keys and usage, assign `S` to Next and `W` to Previous. Open suggestions and press `Tab` to switch to selection mode. On Windows, the menu receives the letter keys. Move with `S` and `W`, press Enter to insert, or press `Tab` again to type a Pinyin query. Finish or cancel an active composition before switching modes.
+Under Advanced → Custom search → Keys and ranking, assign `S` to Next and `W` to Previous. Open suggestions and press `Tab` to switch to selection mode. On Windows, the menu receives the letter keys. Move with `S` and `W`, press Enter to insert, or press `Tab` again to type a Pinyin query. Finish or cancel an active composition before switching modes.
 
 ## Type without switching keyboards
 
@@ -48,12 +80,12 @@ Enable **Match Chinese and English triggers** under **Controls** or choose **Bot
 
 For a `;;` search trigger, `；；matrix` and `;；matrix` find the same matrix. A `;;;` group trigger also accepts `；；；`. Full-width characters and common Chinese punctuation are supported, including `／／` and `、、` for `//`. Local capture and custom profiles share this setting. Only triggers are matched this way. Queries, alias separators and snippet text stay intact. If two triggers would become identical, change one before enabling the option.
 
-## Optional features in 1.3.0-beta.5
+## Optional features in 1.3.0-beta.12
 
-New installations and upgrades from 1.2.7 start with Advanced off. The basic workflow keeps the note’s original order. To use local capture, smart order, profiles or custom selection keys in your notes, turn on **Settings → Note Snippets → Advanced**. Disabling this keeps the stored snippets, profiles and history. Nested field navigation is available in both modes.
+Enable Custom search, Local snippets and Multiple notes independently in **Settings → Note Snippets → Advanced**. They start off for new users. Upgrades with Advanced already on retain all three. Turning off a module keeps its data and settings.
 
 - **Smart ordering** keeps exact alias matches first. The empty search can surface items from groups you use in the current note. Choose Original for the old order. Existing triggers and confirmation keys are preserved.
-- **Note-only snippets** persist across restarts. Select text, right-click and choose Save to this note. Optionally set a local capture trigger such as `--+` and type `--+text|alias`. Use Promote to copy to the default source and remove the local item after a successful write. On a canvas, local captures are shared across the whole board.
+- **Local snippets**. Type `//.\varepsilon|eps` and press Enter to save and insert. Next time use `//.eps`. In ordinary and local searches, partial matches keep Save last. Exact matches suppress duplicates. Explicit aliases prioritize saving or editing aliases. Local snippets are shared across the canvas. With usage tracking and Custom search on, five uses in one place suggest promoting an item. Only clicking Promote moves it to the default note.
 - **Profiles** combine a source, ordering and selection keys. Start from a preset and assign a trigger or bind its named command in Obsidian Settings → Hotkeys. Use the menu header to switch profiles. Longer triggers sharing a prefix take precedence.
 - **Fixed slots** let you assign a key to a specific snippet. Try the Symbols preset with a group, a `;;` trigger and A bound to `\alpha`. Type `;;a` to insert it. A missing or changed item may need reassignment. Other slots stay put. Tab toggles between selection and typing in the menu.
 - **Nested fields** let you insert a fraction inside an integral and resume the outer fields with Tab. Shift + Tab goes back. Escape cancels an open inner search first.
@@ -83,8 +115,8 @@ Keep ordinary tables, callouts, code fences, media embeds and equations together
 ## Settings
 
 - **Overview** lets you try a search and start guided practice.
-- **Library** connects notes and tags and includes a note format reference.
-- **Advanced → Profiles** offers six presets. For Symbols, choose a note and group, click **Fill empty slots**, adjust individual keys and save.
+- **Default note** selects the capture destination and explains the format. Source rules and tags are under **Advanced → Multiple notes**.
+- **Advanced → Custom search → Profiles** offers six presets. For Symbols, choose a note and group, click **Fill empty slots**, adjust individual keys and save.
 - **Controls** brings together triggers, editing options, confirmation keys and a field navigation reference.
 
 
@@ -98,11 +130,11 @@ With Node.js 22 or newer, run `npm ci`, `npm test`, then `npm run build`. Test t
 
 ## Canvas and hotkeys
 
-With Advanced enabled, choose **Save to this canvas** from a text or Markdown card. All editable cards on the same canvas can use it. The local capture trigger works the same way. Markdown cards also show existing snippets from their linked note. The Canvas and Note badges identify the source that edits and deletions affect. New canvas snippets stay on that canvas. Older text-card collections and usage history are merged into their parent canvas.
+With Local snippets enabled, choose **Save to this canvas** from a text or Markdown card. All editable cards on the same canvas can use it. The local capture trigger works the same way. Markdown cards also show existing snippets from their linked note. The Canvas and Note badges identify the source that edits and deletions affect. New canvas snippets stay on that canvas. Older text-card collections and usage history are merged into their parent canvas.
 
 Edit a Canvas text card or Markdown file card to use the same triggers as in a note. In Settings → Hotkeys, search for Note Snippets and bind Search snippets or Browse snippet headings. Turn off Open suggestions when typing triggers in the plugin settings for command-only activation.
 
-Select a snippet and press Right then Enter, or click Delete at the end of its row. Right selects the action and a single Enter deletes. By default the first click selects the delete action; another click or Enter confirms. Escape cancels. Settings can turn off confirmation or allow deletion from tagged notes in addition to the default note.
+For writable items, press Right then Enter to edit. Press Right twice then Enter to delete. By default the first click selects the delete action; another click or Enter confirms. Escape cancels. Settings can turn off confirmation or allow deletion from tagged notes in addition to the default note.
 
 Repeat alias/content pairs horizontally in a dictionary table. Each pair may have its own Math preview column. Empty aliases are searchable by content. Deletion affects the selected pair, and new entries fill empty groups first.
 

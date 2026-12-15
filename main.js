@@ -434,6 +434,189 @@ var require_format = __commonJS({
   }
 });
 
+// src/search.js
+var require_search = __commonJS({
+  "src/search.js"(exports2, module2) {
+    var { searchKey } = require_format();
+    function parseQuery(raw, separator, allowGroups = true) {
+      const parts = [], pathAliases = [];
+      let field = "", alias = "", inAlias = false, wiki = false, url = false;
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (raw.startsWith("[[", i)) wiki = true;
+        if (raw.startsWith("]]", i)) wiki = false;
+        if (raw.startsWith("://", i)) url = true;
+        if (!wiki && raw[i - 1] !== "\\") {
+          if (allowGroups && ch === "/" && !url) {
+            parts.push(field.trim());
+            pathAliases.push(alias.trim());
+            field = "";
+            alias = "";
+            inAlias = false;
+            continue;
+          }
+          if (!inAlias && raw.startsWith(separator, i) && !raw.startsWith("://", i)) {
+            inAlias = true;
+            i += separator.length - 1;
+            continue;
+          }
+        }
+        if (inAlias) alias += ch;
+        else field += ch;
+      }
+      return {
+        path: parts,
+        pathAliases,
+        term: field.trim(),
+        alias: alias.trim(),
+        explicitAlias: inAlias
+      };
+    }
+    var normalized = /* @__PURE__ */ new WeakMap();
+    function prepare2(row) {
+      const alias = row.alias;
+      const values = [searchKey(row.body ?? row.name)];
+      if (alias) {
+        values.push(searchKey(alias));
+        if (alias.includes("\u3001")) {
+          for (const part of alias.split("\u3001"))
+            if (part) values.push(searchKey(part));
+        }
+      }
+      if (row.aliases) {
+        for (const part of row.aliases) if (part) values.push(searchKey(part));
+      }
+      normalized.set(row, values);
+      return values;
+    }
+    function matchRank(row, query) {
+      if (!query) return 1;
+      let rank = 3;
+      for (const value of normalized.get(row) ?? prepare2(row)) {
+        if (value === query) return 0;
+        if (value.startsWith(query)) rank = 1;
+        else if (rank === 3 && value.includes(query)) rank = 2;
+      }
+      return rank;
+    }
+    function candidates(index, raw, browse, separator, source, writable, capture = "default") {
+      const shortcuts = source ? index.shortcuts.filter((s) => s.source === source) : index.shortcuts;
+      const shortcut = !browse && shortcuts.find((s) => raw.startsWith(s.alias));
+      if (shortcut) {
+        const matches = shortcuts.filter((s) => s.alias === shortcut.alias);
+        if (matches.length > 1)
+          return matches.map((s) => ({
+            type: "heading",
+            label: s.path.join(" / ") + " \xB7 " + s.source.path,
+            path: s.path,
+            source: s.source
+          }));
+        source = shortcut.source;
+      }
+      const q = parseQuery(
+        shortcut ? raw.slice(shortcut.alias.length).replace(/^\//, "") : raw,
+        separator,
+        capture !== "local"
+      );
+      if (shortcut) {
+        q.path.unshift(...shortcut.path);
+        q.pathAliases.unshift(...shortcut.path.map(() => ""));
+      }
+      const initial = !browse && !raw.trim();
+      const parts = q.path.map(searchKey);
+      function under(path, levels = path.length, exact = direct) {
+        if (exact ? levels !== parts.length : levels < parts.length) return false;
+        for (let i = 0; i < parts.length; i++)
+          if (searchKey(path[i]) !== parts[i]) return false;
+        return true;
+      }
+      const query = searchKey(q.term);
+      let result = [];
+      const direct = browse && !q.term || initial || shortcut && !q.term;
+      if (q.explicitAlias && writable) {
+        const exact = [];
+        for (const h of index.headings) {
+          if ((!source || h.source === source) && under(h.path, h.path.length - 1, true) && searchKey(h.path.at(-1)) === query && writable(h.source))
+            exact.push({
+              type: "alias",
+              heading: h,
+              source: h.source,
+              alias: q.alias,
+              label: h.name
+            });
+        }
+        for (const e of index.entries) {
+          if ((!source || e.source === source) && under(e.path, e.path.length, true) && (normalized.get(e)?.[0] ?? searchKey(e.body)) === query && writable(e.source))
+            exact.push({
+              type: "alias",
+              entry: e,
+              source: e.source,
+              alias: q.alias,
+              label: e.body
+            });
+        }
+        if (exact.length) return exact;
+      }
+      if (browse || !initial && !q.explicitAlias) {
+        for (const h of index.headings) {
+          if (source && h.source !== source) continue;
+          if (!under(h.path, h.path.length - 1)) continue;
+          const rank = matchRank(h, query);
+          if (rank < 3)
+            result.push({
+              type: "heading",
+              heading: h,
+              label: h.name,
+              path: h.path,
+              source: h.source,
+              rank
+            });
+        }
+      }
+      const entries = browse && !q.path.length ? [] : index.entries;
+      for (const e of entries) {
+        if (source && e.source !== source) continue;
+        if (!under(e.path)) continue;
+        const rank = matchRank(e, query);
+        if (rank < 3)
+          result.push({
+            type: "entry",
+            entry: e,
+            label: e.body,
+            body: e.body,
+            mathPreview: e.mathPreview,
+            source: e.source,
+            rank
+          });
+      }
+      result.sort((a, b) => a.rank - b.rank);
+      const names = /* @__PURE__ */ new Set(), repeated = /* @__PURE__ */ new Set();
+      for (const row of result) {
+        if (row.type !== "heading") continue;
+        if (names.has(row.label)) repeated.add(row.label);
+        names.add(row.label);
+      }
+      for (const row of result) {
+        if (row.type === "heading" && repeated.has(row.label))
+          row.label += " \xB7 " + row.source.path;
+      }
+      if (capture && !browse && q.term && !q.path.some((p) => !p) && (q.explicitAlias || !result.some((r) => r.rank === 0))) {
+        const action = {
+          type: "add",
+          label: "\u5B58\u5165\u7D20\u6750\u7B14\u8BB0",
+          ...q,
+          local: capture === "local",
+          rank: q.explicitAlias ? -2 : 4
+        };
+        if (q.explicitAlias) result.unshift(action);
+        else result.push(action);
+      }
+      return result;
+    }
+    module2.exports = { prepare: prepare2, candidates, parseQuery };
+  }
+});
+
 // src/headings.js
 var require_headings = __commonJS({
   "src/headings.js"(exports2, module2) {
@@ -569,6 +752,38 @@ var require_draft = __commonJS({
       return { path, alias: match?.[1]?.trim() || "", term: lines.join("\n") };
     }
     module2.exports = { encodeDraft, decodeDraft };
+  }
+});
+
+// src/focus-field.js
+var require_focus_field = __commonJS({
+  "src/focus-field.js"(exports2, module2) {
+    function focusField(field) {
+      const doc = field.ownerDocument, win = doc.defaultView;
+      const root = field.closest(".modal") || field.parentElement;
+      let touched = false;
+      const touch = () => {
+        touched = true;
+      };
+      root.addEventListener("pointerdown", touch, true);
+      root.addEventListener("keydown", touch, true);
+      const apply = () => {
+        if (!touched && field.isConnected && doc.activeElement !== field && (!doc.activeElement?.closest(".modal") || root.contains(doc.activeElement)))
+          field.focus({ preventScroll: true });
+      };
+      field.autofocus = true;
+      apply();
+      queueMicrotask(apply);
+      win.requestAnimationFrame(() => {
+        apply();
+        win.requestAnimationFrame(() => {
+          apply();
+          root.removeEventListener("pointerdown", touch, true);
+          root.removeEventListener("keydown", touch, true);
+        });
+      });
+    }
+    module2.exports = { focusField };
   }
 });
 
@@ -738,7 +953,7 @@ var require_edit_modal = __commonJS({
             void save();
           }
         });
-        focus.focus();
+        require_focus_field().focusField(focus);
       }
     };
     var DeleteHeadingModal = class extends SourceModal {
@@ -882,139 +1097,73 @@ var require_triggers = __commonJS({
   }
 });
 
-// src/search.js
-var require_search = __commonJS({
-  "src/search.js"(exports2, module2) {
-    var { searchKey, sameName, scopeKey } = require_format();
-    function parseQuery(raw, separator) {
-      const parts = [], pathAliases = [];
-      let field = "", alias = "", inAlias = false, wiki = false, url = false;
-      for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        if (raw.startsWith("[[", i)) wiki = true;
-        if (raw.startsWith("]]", i)) wiki = false;
-        if (raw.startsWith("://", i)) url = true;
-        if (!wiki && raw[i - 1] !== "\\") {
-          if (ch === "/" && !url) {
-            parts.push(field.trim());
-            pathAliases.push(alias.trim());
-            field = "";
-            alias = "";
-            inAlias = false;
-            continue;
-          }
-          if (!inAlias && raw.startsWith(separator, i) && !raw.startsWith("://", i)) {
-            inAlias = true;
-            i += separator.length - 1;
-            continue;
-          }
-        }
-        if (inAlias) alias += ch;
-        else field += ch;
-      }
+// src/features.js
+var require_features = __commonJS({
+  "src/features.js"(exports2, module2) {
+    var { fold } = require_triggers();
+    var names = ["custom", "local", "multi"];
+    function enabled2(s, feature) {
+      return s.advanced !== false && s.modules?.[feature] !== false;
+    }
+    function toggleModule(s, key, on) {
+      const modules = Object.fromEntries(
+        names.map((k) => [k, k === key ? on : enabled2(s, k)])
+      );
+      return { ...s, modules, advanced: names.some((k) => modules[k]) };
+    }
+    function derived(base) {
       return {
-        path: parts,
-        pathAliases,
-        term: field.trim(),
-        alias: alias.trim(),
-        explicitAlias: inAlias
+        browseTrigger: base ? base + Array.from(base).at(-1) : "",
+        hereTrigger: base ? base + "." : "",
+        locationTrigger: base ? base + "@" : ""
       };
     }
-    function matchRank(fields, query) {
-      const values = fields.filter(Boolean).map(searchKey);
-      if (values.some((v) => v === query)) return 0;
-      if (values.some((v) => v.startsWith(query))) return 1;
-      return values.some((v) => v.includes(query)) ? 2 : 3;
-    }
-    function candidates(index, raw, browse, separator, source, writable) {
-      const shortcuts = source ? index.shortcuts.filter((s) => s.source === source) : index.shortcuts;
-      const shortcut = !browse && shortcuts.find((s) => raw.startsWith(s.alias));
-      if (shortcut) {
-        const matches = shortcuts.filter((s) => s.alias === shortcut.alias);
-        if (matches.length > 1)
-          return matches.map((s) => ({
-            type: "heading",
-            label: s.path.join(" / ") + " \xB7 " + s.source.path,
-            path: s.path,
-            source: s.source
-          }));
-        source = shortcut.source;
+    function changeBase(s, base) {
+      const next = { ...s, trigger: base }, old = derived(s.trigger), fresh = derived(base);
+      if (base && s.trigger) {
+        for (const key of Object.keys(old))
+          if (s[key] === old[key]) next[key] = fresh[key];
       }
-      const q = parseQuery(
-        shortcut ? raw.slice(shortcut.alias.length).replace(/^\//, "") : raw,
-        separator
+      return next;
+    }
+    function migrateRoutes(s, saved) {
+      const auto = derived(s.trigger);
+      s.quickOnly = saved.quickOnly ?? true;
+      s.showBind = saved.showBind === true;
+      s.modules = Object.fromEntries(
+        names.map((k) => [k, saved.modules?.[k] ?? s.advanced])
       );
-      if (shortcut) {
-        q.path.unshift(...shortcut.path);
-        q.pathAliases.unshift(...shortcut.path.map(() => ""));
+      s.advanced = s.advanced && names.some((k) => s.modules[k]);
+      s.showHints = saved.showHints ?? true;
+      s.vaultTrigger = saved.vaultTrigger ?? "";
+      if ((s.vaultTrigger === "//?" || s.trigger && s.vaultTrigger === s.trigger + "?") && saved.progress?.choices?.vaultTrigger !== "applied")
+        s.vaultTrigger = "";
+      const retired = saved.lastVersion === "1.3.0-beta.9" && !saved.locationTrigger;
+      const existing = [
+        s.trigger,
+        s.browseTrigger,
+        s.localTrigger,
+        s.vaultTrigger,
+        saved.locationTrigger,
+        saved.hereTrigger,
+        ...Array.isArray(s.profiles) ? s.profiles.map((p) => p?.trigger) : []
+      ];
+      for (const name of ["locationTrigger", "hereTrigger"]) {
+        const key = auto[name];
+        const free = key && !existing.some(
+          (v) => typeof v === "string" && v && fold(v, s.dualTriggers) === fold(key, s.dualTriggers)
+        );
+        s[name] = saved[name] === void 0 || name === "locationTrigger" && retired ? free ? key : "" : saved[name];
       }
-      const initial = !browse && !raw.trim();
-      const key = scopeKey(q.path);
-      const under = (path) => q.path.every((p, i) => path[i] != null && sameName(p, path[i]));
-      const query = searchKey(q.term);
-      let result = [];
-      const direct = browse || initial || shortcut && !q.term;
-      if (q.explicitAlias && writable) {
-        const exact = [];
-        for (const h of index.headings) {
-          if ((!source || h.source === source) && writable(h.source) && scopeKey(h.path) === scopeKey([...q.path, q.term]))
-            exact.push({ type: "alias", heading: h, source: h.source, alias: q.alias, label: h.name });
-        }
-        for (const e of index.entries) {
-          if ((!source || e.source === source) && writable(e.source) && scopeKey(e.path) === key && sameName(e.body, q.term))
-            exact.push({ type: "alias", entry: e, source: e.source, alias: q.alias, label: e.body });
-        }
-        if (exact.length) return exact;
-      }
-      if (browse || !initial && !q.explicitAlias) {
-        for (const h of index.headings) {
-          if (source && h.source !== source) continue;
-          const parent = h.path.slice(0, -1);
-          if (direct ? scopeKey(parent) !== key : !under(parent)) continue;
-          const rank = matchRank([h.name, ...h.aliases], query);
-          if (rank < 3)
-            result.push({
-              type: "heading",
-              heading: h,
-              label: h.name,
-              path: h.path,
-              source: h.source,
-              rank
-            });
-        }
-      }
-      const entries = browse && !q.path.length ? [] : index.entries;
-      for (const e of entries) {
-        if (source && e.source !== source) continue;
-        if (direct ? scopeKey(e.path) !== key : !under(e.path)) continue;
-        const rank = matchRank([e.alias, ...(e.alias || "").split("\u3001"), e.body], query);
-        if (rank < 3)
-          result.push({
-            type: "entry",
-            entry: e,
-            label: e.body,
-            body: e.body,
-            mathPreview: e.mathPreview,
-            source: e.source,
-            rank
-          });
-      }
-      result.sort((a, b) => a.rank - b.rank);
-      const names = /* @__PURE__ */ new Set(), repeated = /* @__PURE__ */ new Set();
-      for (const row of result) {
-        if (row.type !== "heading") continue;
-        if (names.has(row.label)) repeated.add(row.label);
-        names.add(row.label);
-      }
-      for (const row of result) {
-        if (row.type === "heading" && repeated.has(row.label))
-          row.label += " \xB7 " + row.source.path;
-      }
-      if (!result.length && q.term && !q.path.some((p) => !p))
-        result.push({ type: "add", label: "\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", ...q });
-      return result;
     }
-    module2.exports = { candidates, parseQuery };
+    module2.exports = {
+      enabled: enabled2,
+      names,
+      toggleModule,
+      derived,
+      changeBase,
+      migrateRoutes
+    };
   }
 });
 
@@ -1022,6 +1171,7 @@ var require_search = __commonJS({
 var require_profiles = __commonJS({
   "src/profiles.js"(exports2, module2) {
     var { fold, starts } = require_triggers();
+    var { enabled: enabled2 } = require_features();
     var { candidates } = require_search();
     var { scopeKey, searchKey } = require_format();
     var baseKeys = {
@@ -1036,7 +1186,39 @@ var require_profiles = __commonJS({
     };
     var builtin = ["search", "browse"];
     function profiles2(s) {
-      if (s.advanced === false)
+      const routes = baseProfiles(s);
+      if (s.quickOnly !== void 0) {
+        if ((s.quickOnly || !enabled2(s, "multi")) && s.source)
+          routes[0].source = "quick";
+        const extras = [
+          ["nsVault", "vaultTrigger", "\u5168\u90E8\u6765\u6E90", "All sources"],
+          [
+            "nsLocation",
+            "locationTrigger",
+            "\u6309\u7B14\u8BB0\u6216\u6587\u4EF6\u5939\u67E5\u627E",
+            "Notes and folders"
+          ],
+          ["nsHere", "hereTrigger", "\u672C\u7BC7\u6216\u672C\u767D\u677F", "This note or canvas"]
+        ];
+        for (const [id, trigger, zh, en] of extras) {
+          if (!enabled2(s, id === "nsHere" ? "local" : "multi")) continue;
+          if (routes.some((p) => p.id === id)) continue;
+          routes.push({
+            id,
+            trigger: s[trigger] || "",
+            zh,
+            en,
+            source: id === "nsHere" ? "local" : "all",
+            sort: id === "nsHere" ? "recent" : "original",
+            mode: "search",
+            route: true
+          });
+        }
+      }
+      return routes;
+    }
+    function baseProfiles(s) {
+      if (!enabled2(s, "custom"))
         return [
           {
             id: "search",
@@ -1089,6 +1271,9 @@ var require_profiles = __commonJS({
         s.trigger,
         s.browseTrigger,
         s.localTrigger,
+        s.vaultTrigger,
+        s.locationTrigger,
+        s.hereTrigger,
         ...(s.profiles || []).filter((o) => o.id !== p.id).map((o) => o.trigger)
       ];
       return existing.some(
@@ -1261,44 +1446,33 @@ var require_profiles = __commonJS({
       });
       return decorated.sort((a, b) => a.rank - b.rank || b.value - a.value || a.i - b.i).map((x) => x.row);
     }
-    function findRows(plugin, p, owner, raw, scope, browse = false) {
+    function findRows(plugin, p, owner, raw, scope, browse = false, unbounded = false, within = null) {
       const path = typeof owner === "string" ? owner : owner?.path;
       const s = plugin.settings, lib = plugin.library;
-      if (!lib || s.advanced === false)
+      const base = within ?? plugin.index;
+      if (p.source === "quick") {
+        const file = plugin.app?.vault?.getFileByPath?.(s.source);
+        within = plugin.sources?.get(file)?.indexed ?? sourceIndex(base, [], { source: "default" }, s);
+      }
+      if ((!lib || s.advanced === false) && !p.route)
         return candidates(
-          plugin.index,
+          within ?? base,
           raw,
           browse,
           s.aliasSeparator,
           scope,
           plugin.writable?.bind(plugin)
         );
-      if (p.id === "localSave") {
-        const sep = s.aliasSeparator;
-        let split = -1, wiki = false;
-        for (let i = 0; i < raw.length; i++) {
-          if (raw.startsWith("[[", i)) wiki = true;
-          if (raw.startsWith("]]", i)) wiki = false;
-          if (!wiki && raw[i - 1] !== "\\" && raw.startsWith(sep, i)) {
-            split = i;
-            break;
-          }
-        }
-        const term = (split < 0 ? raw : raw.slice(0, split)).trim();
-        return term && path ? [
-          {
-            type: "add",
-            local: true,
-            term,
-            alias: split < 0 ? "" : raw.slice(split + sep.length).trim(),
-            path: []
-          }
-        ] : [];
-      }
-      const local = localEntries(lib, path);
-      if (owner?.canvas && owner.note?.path && owner.note.path !== path)
+      const local = !lib || !enabled2(s, "local") ? [] : localEntries(lib, path);
+      if (lib && enabled2(s, "local") && !(p.route && p.id === "nsHere") && owner?.canvas && owner.note?.path && owner.note.path !== path)
         local.push(...localEntries(lib, owner.note.path));
-      const idx = sourceIndex(plugin.index, local, p, s);
+      const idx = sourceIndex(
+        within ?? base,
+        p.route && p.source !== "local" ? [] : local,
+        p.source === "quick" ? { source: "all" } : p,
+        s
+      );
+      const localSearch = p.id === "nsHere" || p.id === "localSave";
       const initial = !raw.trim() && !browse;
       const ordinary = builtin.includes(p.id);
       let rows;
@@ -1315,6 +1489,11 @@ var require_profiles = __commonJS({
             return;
           rows.push({ ...asRow(e), slot: i });
         });
+      } else if (initial && p.route && p.source !== "local") {
+        const top = candidates(idx, "", true, s.aliasSeparator);
+        rows = top.concat(
+          idx.entries.filter((e) => !e.path.length).map((e) => asRow(e))
+        );
       } else if (initial && !ordinary) {
         rows = idx.entries.map((e) => asRow(e));
       } else if (initial && p.sort === "smart") {
@@ -1327,13 +1506,15 @@ var require_profiles = __commonJS({
           browse,
           s.aliasSeparator,
           scope,
-          ordinary ? plugin.writable.bind(plugin) : void 0
+          localSearch && path ? (file) => file.path === path : ordinary ? plugin.writable?.bind(plugin) : void 0,
+          localSearch && path ? "local" : ordinary ? "default" : false
         );
-        if (!ordinary) rows = rows.filter((r) => r.type !== "add");
+        if (p.id === "search" && s.quickOnly)
+          rows = rows.filter((r) => r.type !== "add" || !!s.source);
       }
       if (p.sort !== "fixed" && p.sort !== "original" && rows.length > 1)
         rows = rankRows(rows, p, lib, path, raw);
-      return p.limit ? rows.slice(0, p.limit) : rows;
+      return !unbounded && p.limit ? rows.slice(0, p.limit) : rows;
     }
     module2.exports = {
       baseKeys,
@@ -1354,6 +1535,405 @@ var require_profiles = __commonJS({
       sourceIndex,
       rankRows,
       findRows
+    };
+  }
+});
+
+// src/source-picker.js
+var require_source_picker = __commonJS({
+  "src/source-picker.js"(exports2, module2) {
+    var { t: t2 } = require_language();
+    var { searchKey } = require_format();
+    function describe(file, cache) {
+      const fm = cache?.getFileCache?.(file)?.frontmatter ?? {};
+      const aliases = [
+        ...new Set(
+          [fm.aliases, fm.alias, fm["\u522B\u540D"], fm["\u522B\u79F0"]].flat().filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim())
+        )
+      ];
+      const name = file.basename || file.path.split("/").pop().replace(/\.md$/i, "");
+      return {
+        file,
+        name,
+        aliases,
+        fields: [name, ...aliases, file.path, file.path.replace(/\.md$/i, "")].map(
+          searchKey
+        )
+      };
+    }
+    function matches(notes, value) {
+      const key = searchKey(value.trim().replaceAll("\\", "/"));
+      if (!key) return notes;
+      const buckets = [[], [], []];
+      for (const note of notes) {
+        const fields = note.fields;
+        if (fields.includes(key)) buckets[0].push(note);
+        else if (fields.some((v) => v.startsWith(key))) buckets[1].push(note);
+        else if (fields.some((v) => v.includes(key))) buckets[2].push(note);
+      }
+      return buckets.flat();
+    }
+    function add(parent, tag, cls, text) {
+      const el = parent.ownerDocument.createElement(tag);
+      el.className = cls;
+      if (text != null) el.textContent = text;
+      parent.append(el);
+      return el;
+    }
+    function button(parent, label, click) {
+      const b = add(parent, "button", "", label);
+      b.type = "button";
+      b.tabIndex = -1;
+      b.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        click();
+      };
+      return b;
+    }
+    function sourceBar(menu) {
+      const n = menu.notes.size;
+      if (!menu.sourcePath && n < 2) return;
+      let bar = menu.popup.querySelector(".ns-bar");
+      if (!bar) {
+        bar = add(menu.popup, "div", "ns-bar");
+        menu.popup.prepend(bar);
+      }
+      const label = menu.sourcePath || t2("\u6765\u6E90 \xB7 " + n + " \u7BC7", "Sources \xB7 " + n);
+      const b = button(bar, label, () => showSources(menu));
+      b.className = "ns-source-button";
+      b.title = label;
+      b.setAttribute(
+        "aria-label",
+        t2("\u6309\u7B14\u8BB0\u540D\u3001\u8DEF\u5F84\u6216\u522B\u540D\u7B5B\u9009", "Filter by note, path or alias")
+      );
+      if (menu.sourcePath) {
+        const clear = button(bar, "\xD7", () => choose(menu, null));
+        clear.className = "ns-source-clear";
+        clear.title = t2("\u6E05\u9664\u7B14\u8BB0\u7B5B\u9009", "Clear note filter");
+        clear.setAttribute("aria-label", clear.title);
+      }
+    }
+    function choose(menu, path) {
+      menu.sourceInput = null;
+      menu.sourcePath = path;
+      menu.view.focus();
+      menu.selected = 0;
+      menu.resetDelete();
+      if (menu.lastIndex !== menu.plugin.index || menu.query() !== menu.lastQuery) {
+        menu.refresh();
+        return;
+      }
+      menu.filterRows();
+      menu.draw();
+      menu.position();
+    }
+    function showSources(menu, only) {
+      if (!menu.popup || menu.sourceInput || !menu.sourcePath && menu.notes.size < 2)
+        return;
+      const notes = Array.from(
+        [...menu.notes.values()].filter((file) => !only || only.has(file.path)),
+        (file) => describe(file, menu.plugin.modal ? null : menu.plugin.app?.metadataCache)
+      );
+      menu.releasePickFocus();
+      menu.releasePreviews();
+      menu.resetDelete();
+      const pop = menu.popup;
+      pop.replaceChildren();
+      pop.scrollTop = 0;
+      const panel = add(pop, "div", "ns-source-panel");
+      const header = add(panel, "div", "ns-bar");
+      const input = menu.sourceInput = add(header, "input", "ns-source-query");
+      input.type = "search";
+      input.placeholder = t2("\u641C\u7D22\u7B14\u8BB0\u540D\u3001\u8DEF\u5F84\u6216\u522B\u540D", "Note name, path or alias");
+      input.setAttribute("aria-label", input.placeholder);
+      const back = () => {
+        menu.sourceInput = null;
+        menu.view.focus();
+        menu.draw();
+        menu.refresh();
+      };
+      button(header, t2("\u8FD4\u56DE", "Back"), back).title = "Esc \xB7 Alt+\u2191";
+      const nav = add(panel, "div", "ns-source-nav");
+      button(nav, t2("\u5168\u90E8\u6765\u6E90", "All sources"), () => choose(menu, null)).title = "Ctrl/\u2318+Enter";
+      const status = add(nav, "small", "");
+      const size = 24;
+      let shown = notes, index = Math.max(
+        0,
+        notes.findIndex((n) => n.file.path === menu.sourcePath)
+      );
+      const prev = button(nav, "\u2039", () => move(Math.max(0, index - size)));
+      const next = button(
+        nav,
+        "\u203A",
+        () => move(Math.min(shown.length - 1, index + size))
+      );
+      prev.title = t2("\u4E0A\u4E00\u9875", "Previous page");
+      next.title = t2("\u4E0B\u4E00\u9875", "Next page");
+      const list = add(panel, "div", "ns-source-list");
+      function render() {
+        list.replaceChildren();
+        const start = Math.floor(index / size) * size;
+        status.textContent = shown.length ? index + 1 + " / " + shown.length : t2("\u6CA1\u6709\u5339\u914D\u7B14\u8BB0", "No matching notes");
+        prev.disabled = start === 0;
+        next.disabled = start + size >= shown.length;
+        for (const { file, name, aliases } of shown.slice(start, start + size)) {
+          const b = button(list, "", () => choose(menu, file.path));
+          add(b, "strong", "", name);
+          if (aliases.length) add(b, "small", "", aliases.join(" \xB7 "));
+          add(b, "span", "", file.path);
+          b.title = file.path;
+        }
+        list.scrollTop = 0;
+        menu.position();
+        mark();
+        panel.ownerDocument.defaultView.requestAnimationFrame(() => {
+          if (menu.sourceInput === input) mark();
+        });
+      }
+      function mark() {
+        list.querySelector(".is-selected")?.classList.remove("is-selected");
+        const el = list.children[index % size];
+        if (!el) return;
+        el.classList.add("is-selected");
+        status.textContent = index + 1 + " / " + shown.length;
+        if (el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop;
+        else if (el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight)
+          list.scrollTop = el.offsetTop + el.offsetHeight - list.clientHeight;
+      }
+      function move(i) {
+        if (!shown.length) return;
+        const old = index;
+        index = (i + shown.length) % shown.length;
+        if (Math.floor(old / size) !== Math.floor(index / size)) render();
+        else mark();
+      }
+      input.oninput = () => {
+        shown = matches(notes, input.value);
+        index = 0;
+        render();
+      };
+      input.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "ArrowUp" && e.altKey) {
+          e.preventDefault();
+          back();
+          return;
+        }
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          choose(menu, null);
+          return;
+        }
+        if (!input.value && e.key === "ArrowLeft" && !e.shiftKey) {
+          e.preventDefault();
+          back();
+          return;
+        }
+        if (![
+          "Escape",
+          "ArrowDown",
+          "ArrowUp",
+          "Enter",
+          "PageDown",
+          "PageUp"
+        ].includes(e.key))
+          return;
+        e.preventDefault();
+        if (e.key === "Escape") back();
+        else if (e.key === "Enter") {
+          if (shown[index]) choose(menu, shown[index].file.path);
+        } else
+          move(
+            index + { ArrowDown: 1, ArrowUp: -1, PageDown: size, PageUp: -size }[e.key]
+          );
+      };
+      input.onblur = () => queueMicrotask(() => {
+        if (menu.sourceInput === input && !menu.focused) menu.close(false);
+      });
+      input.focus({ preventScroll: true });
+      render();
+    }
+    module2.exports = { sourceBar, showSources, describe };
+  }
+});
+
+// src/directory.js
+var require_directory = __commonJS({
+  "src/directory.js"(exports2, module2) {
+    var { searchKey } = require_format();
+    var { describe } = require_source_picker();
+    var cache = /* @__PURE__ */ new WeakMap();
+    var children = /* @__PURE__ */ new WeakMap();
+    function directory(plugin) {
+      const index = plugin.index;
+      const old = cache.get(index);
+      if (old) return old;
+      const rows = [], folders = /* @__PURE__ */ new Map();
+      for (const file of plugin.sources.keys()) {
+        const note = describe(
+          file,
+          plugin.modal ? null : plugin.app?.metadataCache
+        );
+        if (plugin.modal && file.aliases) {
+          note.aliases = file.aliases;
+        }
+        rows.push({
+          type: "note",
+          label: note.name,
+          aliases: note.aliases,
+          fields: [note.name, ...note.aliases, note.name + ".md"].map(searchKey),
+          location: file.path
+        });
+        let path = file.path;
+        while (path.includes("/")) {
+          path = path.slice(0, path.lastIndexOf("/"));
+          if (!folders.has(path))
+            folders.set(path, {
+              type: "folder",
+              location: path + "/",
+              fields: [searchKey(path.split("/").pop())],
+              label: path.split("/").pop(),
+              count: 0
+            });
+          folders.get(path).count++;
+        }
+      }
+      for (const folder of folders.values()) rows.push(folder);
+      for (const row of rows) {
+        const path = row.location.replace(/\/$/, "");
+        row.depth = path.split("/").length;
+        row.fullPath = searchKey(path);
+        row.parent = path.slice(0, path.lastIndexOf("/") + 1);
+      }
+      rows.sort(
+        (a, b) => Number(a.type === "note") - Number(b.type === "note") || a.location.localeCompare(b.location)
+      );
+      const groups = /* @__PURE__ */ new Map();
+      for (const item of rows) {
+        if (!groups.has(item.parent)) groups.set(item.parent, []);
+        groups.get(item.parent).push(item);
+      }
+      children.set(rows, groups);
+      cache.set(index, rows);
+      return rows;
+    }
+    function lookup(plugin, raw, folder = "") {
+      const q = searchKey(raw.trim().replaceAll("\\", "/"));
+      const onlyFolders = q.endsWith("/");
+      const term = onlyFolders ? q.slice(0, -1) : q;
+      const rows = directory(plugin);
+      if (!q) return (children.get(rows).get(folder) || []).slice();
+      const byPath = term.includes("/");
+      const exact = [], prefix = [], rest = [];
+      for (const row of rows) {
+        if (folder && (!row.location.startsWith(folder) || row.location === folder))
+          continue;
+        if (onlyFolders && row.type !== "folder") continue;
+        if (byPath) {
+          const path = row.fullPath, stem = row.type === "note" ? path.slice(0, -3) : path;
+          if (path === term || stem === term) exact.push(row);
+          else if (path.startsWith(term)) prefix.push(row);
+          else if (path.includes(term)) rest.push(row);
+          continue;
+        }
+        if (row.fields.includes(term)) exact.push(row);
+        else if (row.fields.some((k) => k.startsWith(term))) prefix.push(row);
+        else if (row.fields.some((k) => k.includes(term))) rest.push(row);
+      }
+      return exact.concat(prefix, rest);
+    }
+    function subset(index, locations) {
+      const files = new Set(locations.filter((k) => !k.endsWith("/")));
+      const dirs = locations.filter((k) => k.endsWith("/"));
+      const allowed = /* @__PURE__ */ new Set();
+      function keep(row) {
+        const f = row.source;
+        if (allowed.has(f)) return true;
+        if (files.has(f.path) || dirs.some((prefix) => f.path.startsWith(prefix))) {
+          allowed.add(f);
+          return true;
+        }
+        return false;
+      }
+      return {
+        entries: index.entries.filter(keep),
+        headings: index.headings.filter(keep),
+        shortcuts: index.shortcuts.filter(keep)
+      };
+    }
+    function grouped(rows) {
+      const seen = /* @__PURE__ */ new Map(), result = [];
+      for (const row of rows) {
+        if (row.type !== "entry" || row.entry.localId) {
+          result.push(row);
+          continue;
+        }
+        const pos = seen.get(row.body);
+        let prev = result[pos];
+        if (!prev || prev.mathPreview !== row.mathPreview) {
+          seen.set(row.body, result.length);
+          result.push(row);
+          continue;
+        }
+        if (prev.source === row.source && !prev.origins) {
+          result.push(row);
+          continue;
+        }
+        if (!prev.origins) prev = result[pos] = { ...prev };
+        (prev.origins ??= /* @__PURE__ */ new Set([prev.source.path])).add(row.source.path);
+      }
+      return result;
+    }
+    var pathMaps = /* @__PURE__ */ new WeakMap();
+    function splitLocation(plugin, raw) {
+      const rows = directory(plugin);
+      let paths = pathMaps.get(rows);
+      if (!paths) {
+        paths = /* @__PURE__ */ new Map();
+        for (const r of rows) paths.set(asPrefix(r.location), r.location);
+        pathMaps.set(rows, paths);
+      }
+      const normal = raw.replaceAll("\\", "/");
+      if (normal.startsWith("[")) {
+        const end = normal.indexOf("]/");
+        if (end > 0) {
+          const locations = normal.slice(1, end).split(" | ");
+          if (locations.length > 1 && locations.every((x) => paths.get(asPrefix(x)) === x))
+            return {
+              locations,
+              prefix: raw.slice(0, end + 2),
+              term: raw.slice(end + 2)
+            };
+        }
+      }
+      let pos = normal.lastIndexOf("/");
+      while (pos >= 0) {
+        const prefix = normal.slice(0, pos + 1);
+        const location = paths.get(prefix);
+        if (location)
+          return {
+            locations: [location],
+            prefix: raw.slice(0, pos + 1),
+            term: raw.slice(pos + 1)
+          };
+        if (!pos) break;
+        pos = normal.lastIndexOf("/", pos - 1);
+      }
+      return { locations: [], prefix: "", term: raw };
+    }
+    var asPrefix = (path) => path.endsWith("/") ? path : path + "/";
+    function locationText(paths) {
+      return paths.length === 1 ? asPrefix(paths[0]) : "[" + paths.join(" | ") + "]/";
+    }
+    module2.exports = {
+      lookup,
+      subset,
+      grouped,
+      directory,
+      splitLocation,
+      locationText
     };
   }
 });
@@ -1383,32 +1963,10 @@ var require_hotkeys = __commonJS({
       const main = key === " " ? "Space" : key.length === 1 ? key.toUpperCase() : key.replace(/^(?:Key(?=[A-Z]$)|Digit(?=\d$))/, "");
       return [...(binding.modifiers || []).map((m) => mods[m] || m), main].filter(Boolean).join(mac ? "" : " + ");
     }
-    function listCommands(plugin) {
-      const s = plugin.settings;
-      const rows = plugin.bindings().map(([id, zh, en]) => ({ id, zh, en }));
-      rows.push(
-        { id: "start-tutorial", zh: "\u5F00\u59CB\u5165\u95E8\u7EC3\u4E60", en: "Start guided practice" },
-        {
-          id: "capture-local",
-          zh: "\u6536\u5F55\u9009\u533A\u5230\u672C\u7BC7\u6216\u672C\u767D\u677F",
-          en: "Save selection to current note or canvas",
-          advanced: !s.advanced
-        }
-      );
-      for (const profile of s.profiles) {
-        if (s.advanced && profile.enabled !== false) continue;
-        rows.push({
-          id: "profile-" + profile.id,
-          zh: profile.name,
-          en: profile.name,
-          disabled: true,
-          advanced: !s.advanced
-        });
-      }
-      return rows.map((row) => {
-        const command = plugin.manifest.id + ":" + row.id;
-        return { ...row, command, bindings: readBindings(plugin.app, command) };
-      });
+    function describeShortcut(plugin, id, mac = false) {
+      const command = plugin.manifest.id + ":" + id;
+      const captions = readBindings(plugin.app, command)?.map((k) => label(k, mac)) || [];
+      return { command, captions };
     }
     function openHotkeys(plugin, command) {
       const { setting, commands } = plugin.app;
@@ -1420,7 +1978,39 @@ var require_hotkeys = __commonJS({
       target.searchComponent?.setValue?.(name);
       return true;
     }
-    module2.exports = { readBindings, label, listCommands, openHotkeys };
+    function shortcutButton(plugin, setting, id) {
+      const { Platform, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
+      const { command, captions } = describeShortcut(
+        plugin,
+        id,
+        Platform?.isMacOS || Platform?.isIosApp
+      );
+      const text = captions[0] || t2("\u8BBE\u7F6E\u5FEB\u6377\u952E", "Set hotkey");
+      setting.settingEl.dataset.command = command;
+      setting.settingEl.addClass("ns-shortcut-line");
+      setting.addButton((b) => {
+        b.setButtonText(
+          text + (captions.length > 1 ? " +" + (captions.length - 1) : "") + " \u2197"
+        );
+        b.buttonEl.title = captions.join(" / ") || t2("\u5728 Obsidian \u5FEB\u6377\u952E\u8BBE\u7F6E\u4E2D\u4FEE\u6539", "Edit in Obsidian hotkeys");
+        b.onClick(() => {
+          try {
+            if (openHotkeys(plugin, command)) return;
+          } catch {
+          }
+          new Notice2(
+            t2("\u8BF7\u5728\u8BBE\u7F6E \u2192 \u5FEB\u6377\u952E\u4E2D\u641C\u7D22 ", "In Settings \u2192 Hotkeys search for ") + plugin.manifest.name
+          );
+        });
+      });
+    }
+    module2.exports = {
+      shortcutButton,
+      readBindings,
+      label,
+      describeShortcut,
+      openHotkeys
+    };
   }
 });
 
@@ -1471,11 +2061,852 @@ var require_trail = __commonJS({
   }
 });
 
+// src/navigation.js
+var require_navigation = __commonJS({
+  "src/navigation.js"(exports2, module2) {
+    var directory = require_directory();
+    var { enabled: enabled2 } = require_features();
+    var { t: t2 } = require_language();
+    function docLabel(el, text) {
+      const span = el.ownerDocument.createElement("span");
+      span.textContent = text;
+      el.append(span);
+      return span;
+    }
+    var SearchNavigation = class {
+      get inputRoot() {
+        return this.prefix + (this.pathText || "");
+      }
+      // The real trigger remains in the editor. Only the text following it is scoped.
+      setRoute(id) {
+        const profile = this.profileFor(id);
+        if (!profile) return;
+        this.locked = this.profile = { ...profile, trigger: this.prefix };
+        this.pick = false;
+        this.sourcePath = null;
+        this.scope = null;
+        this.within = null;
+        this.withinIndex = null;
+        this.lastQuery = null;
+      }
+      setSearchText(text) {
+        if (this.query() !== text) this.replace(this.from, this.head, text);
+        this.refresh();
+      }
+      allNotes() {
+        if (!this.profileFor("nsVault")) return;
+        this.rememberLevel();
+        const term = this.query().slice(this.inputRoot.length);
+        this.setRoute("nsVault");
+        this.locations = null;
+        this.folder = "";
+        this.pathText = "";
+        this.setSearchText(this.prefix + term);
+      }
+      chooseSource() {
+        const route = this.profileFor("nsLocation");
+        if (!route || this.locating) return;
+        const term = (this.query() || "").slice(this.inputRoot.length);
+        this.rememberLevel();
+        this.filterTerm = term;
+        this.termSources = new Set(this.notes?.keys());
+        this.pendingLocations = /* @__PURE__ */ new Set();
+        this.prefix = this.plugin.settings.characterTriggers === false ? "" : route.trigger;
+        this.setRoute("nsLocation");
+        this.folder = "";
+        this.pathText = "";
+        this.locations = null;
+        this.setSearchText(this.prefix + term);
+      }
+      resolveScope(text) {
+        if (this.locations && this.pathText) {
+          if (text.startsWith(this.pathText))
+            text = text.slice(this.pathText.length);
+          else {
+            this.locations = null;
+            this.folder = "";
+            this.pathText = "";
+            this.within = this.withinIndex = this.scope = null;
+          }
+        }
+        if (this.locating) {
+          this.parsed = directory.splitLocation(this.plugin, text);
+          const { locations, prefix, term } = this.parsed;
+          if (locations.length > 1 || locations[0]?.toLowerCase().endsWith(".md")) {
+            this.locations = locations;
+            this.pathText = prefix;
+            text = term;
+          }
+        }
+        if (this.locations && this.withinIndex !== this.plugin.index) {
+          const file = this.locations.length === 1 ? this.plugin.app?.vault?.getFileByPath?.(this.locations[0]) : null;
+          this.within = file?.path === this.locations[0] && this.plugin.sources.get(file)?.indexed || directory.subset(this.plugin.index, this.locations);
+          this.withinIndex = this.plugin.index;
+        }
+        return text;
+      }
+      locationMatches() {
+        const parsed = this.parsed;
+        const single = parsed.locations.length === 1 ? parsed.locations[0] : null;
+        this.folder = single?.endsWith("/") ? single : "";
+        const rows = directory.lookup(this.plugin, parsed.term, this.folder);
+        if (this.filterTerm && parsed.term === this.filterTerm && this.termSources?.size) {
+          const seen = new Set(rows.map((r) => r.location));
+          for (const r of directory.directory(this.plugin)) {
+            if (this.termSources.has(r.location) && r.location.startsWith(this.folder) && !seen.has(r.location))
+              rows.push(r);
+          }
+        }
+        return rows;
+      }
+      get locating() {
+        return this.profile?.id === "nsLocation" && this.profile.route && !this.locations;
+      }
+      rememberLevel() {
+        const row = this.rows[this.selected];
+        if (this.levels.length >= 64) this.levels.shift();
+        this.levels.push({
+          raw: this.query(),
+          pathText: this.pathText,
+          filterTerm: this.filterTerm,
+          termSources: this.termSources,
+          profile: this.profile,
+          pending: this.pendingLocations,
+          scope: this.scope,
+          locked: this.locked,
+          locations: this.locations,
+          folder: this.folder,
+          sourcePath: this.sourcePath,
+          pick: this.pick,
+          selected: this.selected,
+          scrollTop: this.popup?.scrollTop ?? 0,
+          location: row?.location,
+          heading: row?.heading,
+          source: row?.source
+        });
+      }
+      get hasParent() {
+        return !!(this.levels?.length || this.sourcePath || this.scope || this.folder || this.locations);
+      }
+      goBack() {
+        if (!this.hasParent) return false;
+        this.resetDelete();
+        const level = this.levels.at(-1);
+        if (this.sourcePath && level?.sourcePath !== this.sourcePath) {
+          this.sourcePath = null;
+          this.lastQuery = null;
+          this.refresh();
+          return true;
+        }
+        if (!level) {
+          this.openFolder(
+            (this.locations?.[0] || this.folder || "").replace(/[^/]+\/?$/, ""),
+            false
+          );
+          return true;
+        }
+        this.levels.pop();
+        this.profile = level.profile;
+        this.pathText = level.pathText;
+        this.filterTerm = level.filterTerm;
+        this.termSources = level.termSources;
+        this.pendingLocations = level.pending;
+        this.scope = level.scope;
+        this.locked = level.locked;
+        this.sourcePath = level.sourcePath;
+        this.pick = level.pick;
+        this.locations = level.locations;
+        this.folder = level.folder;
+        this.within = null;
+        this.withinIndex = null;
+        this.lastQuery = null;
+        if (this.query() !== level.raw)
+          this.replace(this.from, this.head, level.raw);
+        this.refresh();
+        if (this.popup) this.popup.scrollTop = level.scrollTop;
+        if (this.rows.length) {
+          const at = this.rows.findIndex(
+            (r) => level.location ? r.location === level.location : level.heading && r.heading === level.heading && r.source === level.source
+          );
+          this.select(
+            at >= 0 ? at : Math.min(level.selected, this.rows.length - 1)
+          );
+        }
+        return true;
+      }
+      get pathTrigger() {
+        return this.plugin.settings.characterTriggers === false ? "" : this.profileFor("nsLocation")?.trigger || "";
+      }
+      enterFolder(row) {
+        if (!row?.location) return;
+        if (row.type !== "folder") {
+          this.selectLocation(row);
+          return;
+        }
+        this.openFolder(row.location);
+      }
+      openFolder(folder, remember = true) {
+        if (remember) this.rememberLevel();
+        this.prefix = this.pathTrigger;
+        this.setRoute("nsLocation");
+        this.locations = null;
+        this.folder = folder;
+        this.pathText = "";
+        this.setSearchText(this.prefix + folder);
+      }
+      get canPick() {
+        return !this.locating && this.rows.some((row) => row.type === "entry");
+      }
+      navBar() {
+        if (!this.hasParent && !this.locating && !this.folder && !this.locations)
+          return;
+        let bar = this.popup.querySelector(".ns-bar");
+        if (!bar) {
+          bar = this.popup.ownerDocument.createElement("div");
+          bar.className = "ns-bar";
+          this.popup.prepend(bar);
+        }
+        if (this.hasParent) {
+          const b = bar.ownerDocument.createElement("button");
+          b.tabIndex = -1;
+          b.type = "button";
+          b.className = "ns-up";
+          b.textContent = t2("\u2190 \u4E0A\u4E00\u7EA7", "\u2190 Back");
+          b.title = "Alt + \u2191";
+          b.onclick = (e) => {
+            e.stopPropagation();
+            this.goBack();
+          };
+          bar.prepend(b);
+        }
+        this.crumbs(bar);
+      }
+      resetLocations() {
+        this.pathText = "";
+        this.filterTerm = "";
+        this.termSources = null;
+        this.levels = [];
+        this.folder = "";
+        this.locations = null;
+        this.pendingLocations = /* @__PURE__ */ new Set();
+        this.within = null;
+        this.withinIndex = null;
+      }
+      selectLocation(row, multi = false) {
+        if (!row?.location) return;
+        if (multi) {
+          if (this.pendingLocations.has(row.location))
+            this.pendingLocations.delete(row.location);
+          else this.pendingLocations.add(row.location);
+          this.draw();
+          this.position();
+          return;
+        }
+        this.rememberLevel();
+        const chosen = new Set(this.pendingLocations);
+        chosen.add(row.location);
+        this.locations = [...chosen];
+        this.pendingLocations = /* @__PURE__ */ new Set();
+        this.prefix = this.plugin.settings.characterTriggers === false ? "" : this.profileFor("search")?.trigger || "";
+        this.setRoute("nsLocation");
+        this.pathText = "";
+        this.folder = "";
+        this.setSearchText(this.inputRoot + (this.filterTerm || ""));
+      }
+      crumbs(bar) {
+        const path = this.folder || this.locations?.[0];
+        if (!path || this.locations?.length > 1) return;
+        const parts = path.split("/").filter(Boolean);
+        if (!path.endsWith("/")) parts.pop();
+        const nav = bar.ownerDocument.createElement("span");
+        nav.className = "ns-crumbs";
+        nav.title = path;
+        const link = (label, path2) => {
+          const b = nav.ownerDocument.createElement("button");
+          b.type = "button";
+          b.textContent = label;
+          b.title = path2 || t2("\u6839\u76EE\u5F55", "Root");
+          b.onclick = () => {
+            if (this.locating && this.folder === path2 && !this.parsed?.term) return;
+            const i = this.levels.findLastIndex(
+              (l) => l.profile?.id === "nsLocation" && !l.locations && l.folder === path2
+            );
+            if (i >= 0) {
+              this.levels.length = i + 1;
+              this.goBack();
+            } else {
+              this.levels = [];
+              this.openFolder(path2, false);
+            }
+          };
+          nav.append(b);
+        };
+        link(t2("\u6839\u76EE\u5F55", "Root"), "");
+        let folder = "";
+        for (const name of parts) {
+          folder += name + "/";
+          nav.append(" \u203A ");
+          link(name, folder);
+        }
+        if (!path.endsWith("/"))
+          nav.append(" \u203A " + path.split("/").pop().replace(/\.md$/i, ""));
+        if (this.scope?.group)
+          nav.append(" \u203A " + this.scope.group.slice(0, -1).split("/").join(" \u203A "));
+        bar.append(nav);
+        nav.scrollLeft = nav.scrollWidth;
+      }
+      locationBar() {
+        if (!enabled2(this.plugin.settings, "multi") || !["search", "nsLocation", "nsVault"].includes(this.profile.id))
+          return;
+        let bar = this.popup.querySelector(".ns-bar");
+        if (!bar) {
+          bar = this.popup.ownerDocument.createElement("div");
+          bar.className = "ns-bar";
+          this.popup.prepend(bar);
+        }
+        const button = (label, title, run) => {
+          const b = bar.ownerDocument.createElement("button");
+          b.type = "button";
+          b.tabIndex = -1;
+          b.className = "ns-scope-link";
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            run();
+          });
+          bar.append(b);
+        };
+        const hint = (label) => {
+          if (this.plugin.settings.showHints !== false)
+            docLabel(this.popup, label).className = "ns-scope-hint ns-route-help";
+        };
+        if (!this.locating && !this.locations)
+          button(
+            t2("\u6307\u5B9A\u6765\u6E90", "Choose source"),
+            t2(
+              "\u4FDD\u7559\u5173\u952E\u8BCD\uFF0C\u6309\u7B14\u8BB0\u6216\u6587\u4EF6\u5939\u67E5\u627E",
+              "Choose a note or folder with the current query"
+            ),
+            () => this.chooseSource()
+          );
+        if (this.locating) {
+          const n = this.pendingLocations.size;
+          hint(
+            n ? t2(
+              "\u5DF2\u9009 " + n + " \u9879 \xB7 Ctrl+\u21B5 \u641C\u7D22",
+              "Selected " + n + " \xB7 Ctrl+\u21B5 Search"
+            ) : t2(
+              "\u21B5 \u6253\u5F00 \xB7 Ctrl/\u2318+\u21B5 \u641C\u6574\u76EE\u5F55 \xB7 Shift+\u21B5 \u591A\u9009",
+              "\u21B5 Open \xB7 Ctrl/\u2318+\u21B5 Search folder \xB7 Shift+\u21B5 Mark"
+            )
+          );
+          if (n)
+            button(
+              t2("\u5728\u6240\u9009\u8303\u56F4\u641C\u7D22", "Search selection"),
+              [...this.pendingLocations].join("\n"),
+              () => this.selectLocation({ location: [...this.pendingLocations][0] })
+            );
+        } else if (this.locations?.length > 1)
+          button(
+            t2("\u5DF2\u9009 ", "Selected ") + this.locations.length + " \xD7",
+            this.locations.join("\n"),
+            () => this.goBack()
+          );
+        else if (this.profile.id === "search" && this.plugin.settings.quickOnly && this.plugin.settings.source)
+          button(
+            t2("\u67E5\u5168\u90E8", "All sources"),
+            t2("\u4FDD\u7559\u5173\u952E\u8BCD\u67E5\u5168\u90E8\u6765\u6E90", "Expand to all sources"),
+            () => this.allNotes()
+          );
+      }
+    };
+    module2.exports = { SearchNavigation, docLabel };
+  }
+});
+
+// src/config.js
+var require_config = __commonJS({
+  "src/config.js"(exports2, module2) {
+    var { library, keysFor, keyError } = require_profiles();
+    var { collision, starts } = require_triggers();
+    var { derived, migrateRoutes, names } = require_features();
+    var SCHEMA = 2;
+    var defaults = {
+      source: "",
+      sourceTag: "#tp",
+      trigger: "//",
+      browseTrigger: "///",
+      localTrigger: "",
+      aliasSeparator: "|",
+      confirmKey: "both",
+      characterTriggers: true,
+      dualTriggers: false,
+      deleteTagged: false,
+      confirmDelete: true,
+      compactEditor: false
+    };
+    var plain = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+    function validPath(s) {
+      return typeof s === "string" && s.length > 0 && !s.split("/").some((x) => !x || x === "." || x === ".." || /[\\:\r\n\0]/.test(x));
+    }
+    function validLocalOwner(key) {
+      if (!key.startsWith("N:")) return false;
+      const id = key.slice(2);
+      if (validPath(id)) return true;
+      const external = /^file:[a-z]:\/(.+\.(?:md|canvas))$/i.exec(id);
+      return !!external && validPath(external[1]);
+    }
+    function assert(ok, msg = "\u65E0\u6548\u7684\u8BBE\u7F6E\u6587\u4EF6 / Invalid settings") {
+      if (!ok) throw Error(msg);
+    }
+    function validTriggers(s, other) {
+      const list = [
+        s.trigger,
+        s.browseTrigger,
+        s.localTrigger,
+        s.vaultTrigger,
+        s.locationTrigger,
+        s.hereTrigger,
+        ...s.profiles.map((p) => p.trigger)
+      ].filter(Boolean);
+      if (typeof s.trigger !== "string" || typeof s.browseTrigger !== "string" || list.some((v) => typeof v !== "string" || /\s/.test(v)))
+        throw Error("\u89E6\u53D1\u7B26\u4E0D\u80FD\u5305\u542B\u7A7A\u767D / No whitespace in triggers");
+      const pair = collision(list, s.dualTriggers);
+      if (pair) throw Error("\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger conflict \xB7 " + pair.join(" = "));
+      if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
+        throw Error("\u522B\u540D\u5206\u9694\u7B26\u65E0\u6548 / Invalid separator");
+      if (other?.characterTriggers !== false && other && s.characterTriggers) {
+        const used = [
+          other.trigger,
+          other.browseTrigger,
+          other.localTrigger,
+          other.vaultTrigger,
+          other.locationTrigger,
+          other.hereTrigger,
+          ...(other.profiles || []).filter((p) => p.enabled !== false).map((p) => p.trigger)
+        ].filter(Boolean);
+        if (list.some(
+          (k) => used.some(
+            (u) => starts(k, u, s.dualTriggers || other.dualTriggers) || starts(u, k, s.dualTriggers || other.dualTriggers)
+          )
+        ))
+          throw Error(
+            "\u4E0E\u540C\u65F6\u542F\u7528\u7684\u53E6\u4E00\u7248\u672C\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger overlaps another active version"
+          );
+      }
+    }
+    function migrate(saved, version) {
+      assert(plain(saved));
+      assert(
+        saved.schema === void 0 || Number.isInteger(saved.schema) && saved.schema <= SCHEMA,
+        "\u914D\u7F6E\u7248\u672C\u4E0D\u517C\u5BB9 / Incompatible settings version"
+      );
+      const s = {
+        ...defaults,
+        browseTrigger: derived(saved.trigger ?? defaults.trigger).browseTrigger,
+        ...saved,
+        advanced: saved.advanced ?? !!(saved.library || saved.profiles?.length || saved.localTrigger || saved.primary || saved.keys),
+        profiles: saved.profiles || [],
+        sourceMode: saved.sourceMode ?? "mixed",
+        include: saved.include ?? [],
+        exclude: saved.exclude ?? [],
+        progress: { done: [], steps: {}, choices: {}, ...saved.progress },
+        schema: SCHEMA,
+        lastVersion: version
+      };
+      migrateRoutes(s, saved);
+      s.library = library(saved.library);
+      return s;
+    }
+    function validate(s) {
+      assert(["mixed", "only", "all"].includes(s.sourceMode));
+      assert(
+        [
+          s.sourceTag,
+          s.source,
+          s.trigger,
+          s.browseTrigger,
+          s.localTrigger,
+          s.vaultTrigger,
+          s.locationTrigger,
+          s.hereTrigger,
+          s.aliasSeparator
+        ].every((v) => typeof v === "string")
+      );
+      assert(!s.source || validPath(s.source) && /\.md$/i.test(s.source));
+      assert(!s.sourceTag || /^#[\p{L}\p{N}\p{M}_/-]+$/u.test(s.sourceTag));
+      assert(["both", "space", "enter"].includes(s.confirmKey));
+      for (const k of [
+        "advanced",
+        "confirmDelete",
+        "deleteTagged",
+        "compactEditor",
+        "characterTriggers",
+        "dualTriggers",
+        "track",
+        "quickOnly",
+        "showBind",
+        "showHints"
+      ])
+        assert(s[k] === void 0 || typeof s[k] === "boolean");
+      if (s.modules)
+        assert(
+          plain(s.modules) && names.every((k) => typeof s.modules[k] === "boolean")
+        );
+      for (const list of [s.include, s.exclude])
+        assert(
+          Array.isArray(list) && list.every(
+            (r) => plain(r) && validPath(r.path) && ["folder", "note"].includes(r.kind) && typeof r.deep === "boolean"
+          )
+        );
+      assert(
+        Array.isArray(s.profiles) && s.profiles.every(
+          (p) => plain(p) && typeof p.name === "string" && typeof p.trigger === "string" && typeof p.id === "string" && /^[a-zA-Z0-9_-]+$/.test(p.id) && !["search", "browse", "localSave"].includes(p.id)
+        )
+      );
+      assert(new Set(s.profiles.map((p) => p.id)).size === s.profiles.length);
+      validTriggers(s);
+      for (const p of [{}, s.primary, s.browser, ...s.profiles]) {
+        if (p === void 0) continue;
+        assert(plain(p));
+        const ks = keysFor(s, p);
+        assert(
+          Object.values(ks).every((v) => typeof v === "string") && !keyError(ks),
+          "\u6309\u952E\u914D\u7F6E\u51B2\u7A81 / Invalid selection keys"
+        );
+        assert(
+          !p.slots || Array.isArray(p.slots) && p.slots.every((k) => k === null || typeof k === "string")
+        );
+        assert(
+          !p.source || ["all", "default", "local", "group", "file"].includes(p.source)
+        );
+        assert(
+          !p.sort || ["original", "smart", "fixed", "recent", "frequent"].includes(p.sort)
+        );
+        assert(!p.mode || ["pick", "search"].includes(p.mode));
+        assert(!p.group || typeof p.group === "string");
+        assert(!p.file || validPath(p.file));
+        assert(p.limit == null || Number.isInteger(p.limit) && p.limit >= 0);
+      }
+      assert(
+        plain(s.progress) && Array.isArray(s.progress.done) && plain(s.progress.steps) && plain(s.progress.choices)
+      );
+      for (const [key, i] of Object.entries(s.progress.steps))
+        assert(
+          [
+            "basic",
+            "rank",
+            "slots",
+            "local",
+            "canvas",
+            "pick",
+            "nest",
+            "routes"
+          ].includes(key) && Number.isInteger(i) && i >= 0 && i < 6
+        );
+      const ids = /* @__PURE__ */ new Set();
+      for (const [k, items] of Object.entries(s.library.notes)) {
+        assert(validLocalOwner(k) && Array.isArray(items));
+        for (const e of items) {
+          assert(
+            plain(e) && typeof e.localId === "string" && !ids.has(e.localId) && typeof e.body === "string" && typeof e.alias === "string" && (!e.mathPreview || typeof e.mathPreview === "string")
+          );
+          ids.add(e.localId);
+        }
+      }
+      for (const [k, h] of Object.entries(s.library.usage)) {
+        assert((k === "global" || k.startsWith("N:")) && plain(h));
+        for (const stat of Object.values(h))
+          assert(
+            plain(stat) && Number.isFinite(stat.time) && Number.isFinite(stat.n)
+          );
+      }
+      return s;
+    }
+    function decode(text, current, version, full) {
+      const raw = JSON.parse(text, (key, v) => {
+        assert(!["__proto__", "constructor", "prototype"].includes(key));
+        return v;
+      });
+      const input = raw?.format === "note-snippets" ? raw.settings : raw;
+      assert(
+        plain(input) && typeof input.trigger === "string" && typeof input.source === "string" && typeof input.aliasSeparator === "string"
+      );
+      assert(
+        !input.library || plain(input.library) && plain(input.library.notes) && plain(input.library.usage)
+      );
+      if (full) assert(input.library, "\u6587\u4EF6\u4E0D\u542B\u7D20\u6750\u6570\u636E / Missing library");
+      const merged = full || input.schema >= 2 ? { ...input } : { ...current, ...input };
+      if (!full) {
+        merged.library = current.library;
+        merged.progress = current.progress;
+      }
+      return validate(migrate(merged, version));
+    }
+    function encode(s, full) {
+      const out = { ...s };
+      if (!full) {
+        delete out.library;
+        delete out.progress;
+      }
+      return JSON.stringify({ format: "note-snippets", settings: out }, null, 2);
+    }
+    async function backup(p, s, reason) {
+      const adapter = p.app.vault.adapter, folder = p.manifest.dir + "/backups";
+      if (!await adapter.exists(folder)) await adapter.mkdir(folder);
+      const file = folder + "/" + (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-") + "-" + reason + ".json";
+      const raw = JSON.stringify(s, null, 2);
+      await adapter.write(file, raw);
+      if (await adapter.read(file) !== raw)
+        throw Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25 / Backup verification failed");
+      return file;
+    }
+    async function load(p) {
+      const saved = await p.loadData() || {};
+      const s = migrate(saved, p.manifest.version);
+      if (Object.keys(saved).length && (saved.schema !== SCHEMA || saved.lastVersion !== p.manifest.version)) {
+        await backup(p, saved, "upgrade");
+        await p.saveData(s);
+      }
+      return s;
+    }
+    module2.exports = {
+      defaults,
+      migrate,
+      decode,
+      encode,
+      backup,
+      load,
+      validate,
+      validTriggers,
+      validPath
+    };
+  }
+});
+
+// src/bind-slot.js
+var require_bind_slot = __commonJS({
+  "src/bind-slot.js"(exports2, module2) {
+    var { Modal } = require("obsidian");
+    var { t: t2 } = require_language();
+    var { validTriggers } = require_config();
+    var { keysFor, keyError, baseKeys } = require_profiles();
+    function bindSlot(plugin, entry, profileId, letter, trigger) {
+      const s = plugin.settings;
+      const existing = s.profiles.find((x) => x.id === profileId);
+      if (!require_features().enabled(s, "custom") || !entry.key || entry.localId || plugin.index.entries.filter((e) => e.key === entry.key).length !== 1)
+        throw Error(
+          t2(
+            "\u7D20\u6750\u5DF2\u53D8\u5316\u6216\u6709\u91CD\u540D\u6761\u76EE\u3002\u8BF7\u5148\u786E\u8BA4\u6765\u6E90\u3002",
+            "Check that the item still exists and is unique."
+          )
+        );
+      if (profileId && (!existing || existing.sort !== "fixed" || existing.source !== "all" || existing.enabled === false))
+        throw Error(t2("\u65B9\u6848\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5", "Profile changed. Try again."));
+      const draft = existing ? { ...existing, slots: [...existing.slots || []] } : {
+        id: crypto.randomUUID(),
+        name: t2("\u5FEB\u6377\u6536\u85CF", "Quick favorites"),
+        mode: "pick",
+        sort: "fixed",
+        source: "all",
+        enabled: true,
+        trigger,
+        keys: { ...baseKeys, direct: "" },
+        slots: []
+      };
+      if (!existing) {
+        let i = 1;
+        const title = draft.name;
+        while (s.profiles.some((p) => p.name === draft.name))
+          draft.name = title + " " + ++i;
+      }
+      if (!/^[a-z0-9]$/.test(letter))
+        throw Error(t2("\u8BF7\u586B\u4E00\u4E2A\u82F1\u6587\u5B57\u6BCD\u6216\u6570\u5B57", "Choose one letter or digit."));
+      const keys = keysFor(s, draft);
+      let pos = keys.direct.toLowerCase().indexOf(letter);
+      if (pos < 0) {
+        pos = keys.direct.length;
+        keys.direct += letter;
+        if (keyError(keys))
+          throw Error(t2("\u6309\u952E\u51B2\u7A81\u6216\u9762\u677F\u5DF2\u6EE1", "Conflicting key or full panel."));
+      }
+      if (draft.slots[pos] && draft.slots[pos] !== entry.key)
+        throw Error(
+          t2("\u8BE5\u4F4D\u7F6E\u5DF2\u7ECF\u6709\u7D20\u6750\uFF0C\u8BF7\u6362\u4E00\u4E2A\u952E", "Slot occupied. Choose another key.")
+        );
+      draft.keys = keys;
+      draft.slots[pos] = entry.key;
+      const next = {
+        ...s,
+        profiles: existing ? s.profiles.map((p) => p.id === profileId ? draft : p) : [...s.profiles, draft]
+      };
+      validTriggers(next, plugin.otherSettings?.());
+      return next;
+    }
+    var BindModal = class extends Modal {
+      constructor(plugin, entry, done) {
+        super(plugin.app);
+        Object.assign(this, { plugin, entry, done });
+      }
+      onOpen() {
+        const el = this.contentEl;
+        this.modalEl.addClass("ns-review-dialog");
+        this.modalEl.addClass("ns-bind-dialog");
+        el.addClass("ns-settings");
+        this.setTitle(t2("\u7ED1\u5B9A\u56FA\u5B9A\u952E\u4F4D", "Bind a fixed key"));
+        el.createDiv({ cls: "ns-bind-entry", text: this.entry.body.slice(0, 100) });
+        const list = this.plugin.settings.profiles.filter(
+          (p) => p.source === "all" && p.sort === "fixed" && p.mode === "pick" && p.enabled !== false
+        );
+        function field(title, tag) {
+          const label = el.createEl("label", { cls: "ns-bind-field" });
+          label.createSpan({ text: title });
+          return label.createEl(tag);
+        }
+        const compact = !!this.plugin.settings.compactEditor;
+        const key = field(t2("\u7ED1\u5B9A\u952E", "Key"), "input");
+        key.dataset.slot = "";
+        key.autocomplete = "off";
+        key.spellcheck = false;
+        if (!compact) key.maxLength = 1;
+        const profile = field(t2("\u56FA\u5B9A\u9762\u677F", "Panel"), "select");
+        for (const p of list)
+          profile.createEl("option", { text: p.name, attr: { value: p.id } });
+        profile.createEl("option", {
+          text: t2("\u65B0\u5EFA\u5FEB\u6377\u6536\u85CF", "New quick favorites"),
+          attr: { value: "" }
+        });
+        const trigger = field(t2("\u9762\u677F\u89E6\u53D1\u7B26", "Panel trigger"), "input");
+        const shortcut = el.createDiv({ cls: "ns-bind-shortcuts" });
+        for (const [code, name] of [
+          ["\u2191 \u2193", t2("\u6362\u9762\u677F", "Panel")],
+          ["Enter", t2("\u4FDD\u5B58", "Save")],
+          ["Esc", t2("\u53D6\u6D88", "Cancel")]
+        ]) {
+          shortcut.createEl("kbd", { text: code });
+          shortcut.createSpan({ text: name });
+        }
+        const summary = el.createDiv({
+          cls: "ns-bind-summary",
+          attr: { "aria-live": "polite" }
+        });
+        const msg = el.createDiv({ cls: "ns-bind-msg", attr: { role: "alert" } });
+        const actions = el.createDiv({ cls: "ns-tools ns-review-actions" });
+        const cancel = actions.createEl("button", { text: t2("\u53D6\u6D88", "Cancel") });
+        const save = actions.createEl("button", {
+          cls: "mod-cta",
+          text: t2("\u7ED1\u5B9A", "Bind")
+        });
+        const defaultTrigger = [";;", "@@", "::", "!!", ".."].find(
+          (v) => !require_profiles().triggerConflict(this.plugin.settings, {
+            trigger: v
+          })
+        ) || "";
+        let newTrigger = defaultTrigger;
+        const read = () => {
+          const text = key.value.trim();
+          const parts = compact && !profile.value ? text.match(/^(\S+)\s+([A-Za-z0-9])$/) : null;
+          return {
+            letter: (parts ? parts[2] : text).toLowerCase(),
+            prefix: parts ? parts[1] : trigger.value.trim()
+          };
+        };
+        const preview = () => {
+          const { letter, prefix } = read();
+          const seq = (prefix && this.plugin.settings.characterTriggers !== false ? prefix : t2("\u547D\u4EE4 \u2192 ", "Command \u2192 ")) + (letter || "\u2026");
+          const p = list.find((p2) => p2.id === profile.value);
+          const keys = p ? keysFor(this.plugin.settings, p).direct : "";
+          const used = [...keys].filter((_, i) => p.slots?.[i]);
+          summary.setText(
+            t2("\u63D2\u5165\u65F6\u8F93\u5165 ", "Insert with ") + seq + (used.length ? t2(" \xB7 \u5DF2\u5360\u7528 ", " \xB7 Occupied ") + used.join(" ") : "")
+          );
+          msg.setText("");
+        };
+        const update = () => {
+          const p = list.find((p2) => p2.id === profile.value);
+          trigger.disabled = !!p;
+          trigger.value = p ? p.trigger : newTrigger;
+          trigger.parentElement.hidden = compact || !!p;
+          key.placeholder = compact && !p ? t2("\u5B57\u6BCD\uFF0C\u6216\u89E6\u53D1\u7B26 \u7A7A\u683C \u5B57\u6BCD", "Key or trigger space key") : t2("\u4E00\u4E2A\u5B57\u6BCD\u6216\u6570\u5B57", "One letter or digit");
+          if (!compact || p) key.value = key.value.trim().split(/\s+/).pop();
+          preview();
+        };
+        trigger.oninput = () => {
+          newTrigger = trigger.value;
+          preview();
+        };
+        profile.onchange = update;
+        key.oninput = preview;
+        update();
+        cancel.onclick = () => this.close();
+        save.onclick = async () => {
+          if (save.disabled) return;
+          try {
+            save.disabled = true;
+            const { letter, prefix } = read();
+            const next = bindSlot(
+              this.plugin,
+              this.entry,
+              profile.value,
+              letter,
+              prefix
+            );
+            await this.plugin.replaceConfig(next);
+            this.close();
+            this.done();
+          } catch (e) {
+            msg.setText(e.message);
+            save.disabled = false;
+            key.focus();
+            key.select();
+          }
+        };
+        el.onkeydown = (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.target === key && ["ArrowDown", "ArrowUp"].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            const n = profile.options.length;
+            profile.selectedIndex = (profile.selectedIndex + n + (e.key === "ArrowDown" ? 1 : -1)) % n;
+            update();
+            key.select();
+            return;
+          }
+          if (e.key === "Enter" && (e.target === key || e.target === trigger || e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) save.click();
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            this.close();
+          }
+        };
+        require_focus_field().focusField(key);
+      }
+    };
+    module2.exports = { BindModal, bindSlot };
+  }
+});
+
 // src/menu.js
 var require_menu = __commonJS({
   "src/menu.js"(exports2, module2) {
+    var { enabled: enabled2 } = require_features();
+    var { noteKey: noteKey2 } = require_profiles();
+    var directory = require_directory();
+    var { sourceBar, showSources } = require_source_picker();
     var { EditSnippetModal: EditSnippetModal2, DeleteHeadingModal } = require_edit_modal();
-    var { Notice: Notice2, MarkdownRenderer, Component, Keymap } = require("obsidian");
+    var {
+      Notice: Notice2,
+      MarkdownRenderer,
+      Component,
+      Keymap,
+      setIcon
+    } = require("obsidian");
     var { profiles: profiles2, keysFor, detect, findRows } = require_profiles();
     var { readBindings } = require_hotkeys();
     var { starts, fold } = require_triggers();
@@ -1491,14 +2922,10 @@ var require_menu = __commonJS({
         "browseTrigger"
       ]
     ];
-    function docLabel(el, text) {
-      const span = el.ownerDocument.createElement("span");
-      span.textContent = text;
-      el.append(span);
-      return span;
-    }
-    var SnippetMenu2 = class {
+    var { SearchNavigation, docLabel } = require_navigation();
+    var SnippetMenu2 = class extends SearchNavigation {
       constructor(view, plugin) {
+        super();
         this.view = view;
         this.plugin = plugin;
         this.rows = [];
@@ -1520,6 +2947,7 @@ var require_menu = __commonJS({
           this.close();
         };
         this.reposition = () => {
+          this.fieldTip?.remove();
           if (this.popup) this.schedule();
         };
         this.bindInputWindow = () => {
@@ -1558,6 +2986,7 @@ var require_menu = __commonJS({
           view.contentDOM.addEventListener(
             "blur",
             () => {
+              this.fieldTip?.remove();
               this.first = null;
               this.committed = null;
               this.compositionActive = false;
@@ -1588,6 +3017,7 @@ var require_menu = __commonJS({
       // While navigating with letters, focus a non-editable target. Never change
       // contenteditable, the document selection, or the system input method.
       syncPickFocus() {
+        if (this.sourceInput) return;
         const v = this.view, doc = v.dom.ownerDocument;
         if (!this.pick || !this.rows.length || !this.popup || !/^Win/i.test(this.win.navigator.platform) || !Object.values(this.keys).some(
           (key) => key.toLowerCase() !== "tab" && /[a-z]/i.test(key)
@@ -1639,10 +3069,11 @@ var require_menu = __commonJS({
       }
       get focused() {
         const el = this.view.contentDOM;
-        return el.contains(el.ownerDocument.activeElement) || !!this.pickTarget && this.pickTarget === el.ownerDocument.activeElement;
+        return !!this.sourceInput && this.sourceInput.ownerDocument.activeElement === this.sourceInput || el.contains(el.ownerDocument.activeElement) || !!this.pickTarget && this.pickTarget === el.ownerDocument.activeElement;
       }
       update(u) {
         this.bindInputWindow();
+        if (u.docChanged || u.selectionSet) this.fieldTip?.remove();
         if (this.first?.sealed && (u.docChanged || u.selectionSet))
           this.first = null;
         if (this.first && u.docChanged)
@@ -1716,11 +3147,15 @@ var require_menu = __commonJS({
         return this.owner?.canvas ? t2("\u6536\u5F55\u5230\u672C\u767D\u677F", "Save to this canvas") : t2("\u6536\u5F55\u5230\u672C\u7BC7", "Save to this note");
       }
       get routes() {
-        const list = profiles2(this.plugin.settings);
+        const list = profiles2(this.plugin.settings).map(
+          (p) => p.route ? { ...p, name: t2(p.zh, p.en) } : p
+        );
         const trigger = this.plugin.settings.localTrigger;
-        if (trigger && this.plugin.settings.advanced !== false)
+        if (trigger && enabled2(this.plugin.settings, "local"))
           list.push({
             id: "localSave",
+            source: "local",
+            sort: "recent",
             trigger,
             name: this.captureLabel,
             mode: "search"
@@ -1731,6 +3166,12 @@ var require_menu = __commonJS({
         return this.routes.map((p) => p.trigger).filter(Boolean).sort((a, b) => b.length - a.length);
       }
       get routeTitle() {
+        if (this.profile.id === "nsHere")
+          return this.owner?.canvas ? t2("\u672C\u767D\u677F", "Canvas") : t2("\u672C\u7BC7", "This note");
+        if (this.profile.id === "search" && enabled2(this.plugin.settings, "multi") && (!this.plugin.settings.quickOnly || !this.plugin.settings.source))
+          return t2("\u5168\u90E8\u6765\u6E90", "All sources");
+        if (this.profile.id === "nsLocation")
+          return this.locating ? t2("\u627E\u7B14\u8BB0", "Find notes") : t2("\u641C\u5185\u5BB9", "Search content");
         return this.profile.name || (this.browse ? t2("\u5206\u7EC4", "Groups") : t2("\u641C\u7D22\u7D20\u6750", "Snippets"));
       }
       profileFor(key) {
@@ -1787,7 +3228,7 @@ var require_menu = __commonJS({
             this.position();
           },
           t2("\u5207\u6362\u65B9\u6848", "Switch profile")
-        );
+        ).classList.add("ns-mode-label");
         const info = bar.ownerDocument.createElement("small");
         info.textContent = this.pick ? [
           ["prev", t2("\u4E0A", "Up")],
@@ -1797,20 +3238,21 @@ var require_menu = __commonJS({
           ["back", t2("\u8FD4\u56DE", "Back")],
           ["open", t2("\u8FDB\u5165", "Open")]
         ].filter(([k]) => this.keys[k]).map(([k, n]) => this.keys[k].toUpperCase() + " " + n).join("  ") : "";
-        bar.append(info);
-        const mode = add(
-          (this.pick ? t2("\u9009\u62E9", "Select") : t2("\u641C\u7D22", "Search")) + "  " + this.keys.toggle,
-          () => this.toggleMode(),
-          t2("\u5207\u6362\u641C\u7D22\u4E0E\u9009\u62E9", "Toggle search / selection")
-        );
-        mode.classList.toggle("is-pick", this.pick);
+        if (this.plugin.settings.showHints !== false) bar.append(info);
+        if (enabled2(this.plugin.settings, "custom") && this.canPick && this.keys.toggle) {
+          const mode = add(
+            (this.pick ? t2("\u9009\u62E9", "Select") : t2("\u641C\u7D22", "Search")) + "  " + this.keys.toggle,
+            () => this.toggleMode(),
+            t2("\u5207\u6362\u641C\u7D22\u4E0E\u9009\u62E9", "Toggle search / selection")
+          );
+          mode.classList.toggle("is-pick", this.pick);
+        } else if (!this.locating)
+          info.textContent = this.rows[0]?.type === "heading" ? t2("\u2191\u2193 \u9009\u62E9 \xB7 \u21B5 \u8FDB\u5165", "\u2191\u2193 Select \xB7 \u21B5 Open") : t2("Esc \u5173\u95ED", "Esc Close");
         for (const p of routes) {
+          if (p.route && (!p.trigger || !this.plugin.settings.advanced)) continue;
           const b = add(
             (p.name || (p.id === "browse" ? t2("\u5206\u7EC4", "Groups") : t2("\u641C\u7D22\u7D20\u6750", "Snippets"))) + "  " + (p.trigger || ""),
-            () => this.switchProfile(
-              p.id,
-              p.id !== "search" || this.profile.id === "search"
-            )
+            () => this.activate(p.id)
           );
           sheet.append(b);
         }
@@ -1820,26 +3262,32 @@ var require_menu = __commonJS({
       select(i) {
         if (!this.rows.length) return;
         this.resetDelete();
-        const previous = this.items.children[this.selected];
+        const previous = this.items.children[this.selected - this.firstRendered];
         previous?.classList.remove("is-selected");
         previous?.setAttribute("aria-selected", "false");
         this.selected = (i + this.rows.length) % this.rows.length;
+        if (this.selected < this.firstRendered || this.selected >= this.rendered + 35) {
+          this.draw();
+          this.position();
+          return;
+        }
         if (this.selected >= this.rendered)
           this.appendRows(this.rendered, this.selected + 1);
-        const item = this.items.children[this.selected];
+        const item = this.items.children[this.selected - this.firstRendered];
         item.classList.add("is-selected");
         item.setAttribute("aria-selected", "true");
-        item.scrollIntoView({ block: "nearest" });
+        this.reveal(item);
         this.position();
       }
       shortcut(e, row, input = e.key) {
-        if (!this.plugin.library || this.plugin.settings.advanced === false || !this.rows.length || this.deleteAction)
+        if (!this.plugin.library || !enabled2(this.plugin.settings, "custom") || !this.rows.length || this.deleteAction)
           return false;
         const raw = this.query(), key = input.toLowerCase();
         if (input.length === 1 && !this.locked && this.triggers.some((x) => starts(x, raw + input, this.dual)))
           return false;
         if (e.shiftKey && input === "Tab") return false;
         if (key === this.keys.toggle.toLowerCase()) {
+          if (!this.canPick) return false;
           if (!e.repeat) this.toggleMode();
           return true;
         }
@@ -1858,6 +3306,7 @@ var require_menu = __commonJS({
           if (action === "accept" || action === "open" && row?.type === "heading")
             void this.accept(input);
           if (action === "back") {
+            if (this.goBack()) return true;
             const text = raw.slice(this.prefix.length).replace(/[^/]+\/?$/, "");
             if (!text) this.switchProfile(this.profile.id, false);
             else {
@@ -1898,6 +3347,8 @@ var require_menu = __commonJS({
         return !text.includes("\n") && (this.locked ? starts(text, this.locked.trigger || "", this.dual) : this.triggers.some((t3) => starts(text, t3, this.dual))) ? text : null;
       }
       open(from, locked = null) {
+        this.resetLocations();
+        this.scope = null;
         this.committed = null;
         this.locked = locked;
         this.profile = null;
@@ -1919,6 +3370,11 @@ var require_menu = __commonJS({
         this.prefix = "";
         this.from = null;
         this.rows = [];
+        this.sourceInput = null;
+        this.resetLocations();
+        this.sourcePath = null;
+        this.notes = null;
+        this.matches = null;
         this.popup?.remove();
         this.popup = null;
         this.items = null;
@@ -1929,11 +3385,19 @@ var require_menu = __commonJS({
         this.previews = null;
       }
       refresh() {
-        if (this.from === null || this.dual && this.compositionActive) return;
+        if (this.from === null || this.compositionActive) return;
         const raw = this.query();
         if (raw === null || !this.focused) {
           this.close();
           return;
+        }
+        if (this.sourceInput) {
+          if (this.sourceInput.ownerDocument.activeElement === this.sourceInput) {
+            this.position();
+            return;
+          }
+          this.sourceInput = null;
+          this.lastQuery = null;
         }
         if (this.lastQuery !== raw || this.lastIndex !== this.plugin.index) {
           const previous = this.lastQuery === raw ? this.rows[this.selected]?.entry?.key : null;
@@ -1947,6 +3411,8 @@ var require_menu = __commonJS({
             return;
           }
           if (this.profile?.id !== p.id) {
+            this.resetLocations();
+            this.sourcePath = null;
             this.pick = p.mode === "pick";
             this.scope = null;
           }
@@ -1955,14 +3421,42 @@ var require_menu = __commonJS({
           this.keys = keysFor(this.plugin.settings, p);
           if (this.scope && !raw.startsWith(this.scope.prefix)) this.scope = null;
           this.browse = p.id === "browse" || !!this.scope;
-          this.rows = findRows(
+          const term = this.resolveScope(raw.slice(this.prefix.length));
+          const text = (this.scope?.group || "") + term;
+          this.matches = this.locating ? this.locationMatches() : findRows(
             this.plugin,
             p,
             this.owner,
-            raw.slice(this.prefix.length),
+            text,
             this.scope?.source,
-            this.browse
+            this.browse,
+            true,
+            this.within
           );
+          if (p.id === "search" && this.plugin.settings.quickOnly !== void 0 && !this.plugin.settings.source)
+            this.matches = this.matches.filter((r) => r.type !== "add");
+          if (!text && this.locations?.length === 1 && this.matches.length === 1) {
+            const root = this.matches[0], name = this.locations[0].split("/").pop().replace(/\.md$/i, "");
+            if (root.type === "heading" && root.path.length === 1 && root.path[0] === name && !/[/|]/.test(name)) {
+              const nested = findRows(
+                this.plugin,
+                p,
+                this.owner,
+                name + "/",
+                root.source,
+                true,
+                true,
+                this.within
+              );
+              if (nested.length) this.matches = nested;
+            }
+          }
+          this.notes = /* @__PURE__ */ new Map();
+          for (const row of this.matches) {
+            if (row.source?.path && !row.entry?.localId && !this.notes.has(row.source.path))
+              this.notes.set(row.source.path, row.source);
+          }
+          this.filterRows();
           if (previous)
             this.selected = Math.max(
               0,
@@ -1972,6 +3466,16 @@ var require_menu = __commonJS({
         }
         this.position();
       }
+      filterRows() {
+        let rows = this.sourcePath ? this.matches.filter(
+          (r) => r.source?.path === this.sourcePath && !r.entry?.localId
+        ) : this.matches;
+        if (!this.sourcePath && this.notes.size > 1 && this.profile.route && !this.locating)
+          rows = directory.grouped(rows);
+        this.rows = this.profile.limit ? rows.slice(0, this.profile.limit) : rows;
+        if (this.rows.length < rows.length && rows.at(-1)?.type === "add")
+          this.rows.push(rows.at(-1));
+      }
       draw() {
         const doc = this.popupHost.ownerDocument;
         if (!this.popup) {
@@ -1979,13 +3483,26 @@ var require_menu = __commonJS({
           this.popup.className = "note-snippets-menu";
           this.popup.setAttribute("role", "listbox");
           this.popupHost.append(this.popup);
-          this.popup.addEventListener("pointerdown", (e) => e.preventDefault());
+          this.popup.addEventListener("pointerdown", (e) => {
+            if (e.target !== this.sourceInput) e.preventDefault();
+          });
           this.popup.addEventListener("scroll", () => {
             const pop = this.popup;
-            if (pop && pop.scrollTop + pop.clientHeight >= pop.scrollHeight - 12)
+            if (pop && !this.sourceInput && this.firstRendered > 0 && pop.scrollTop < 8) {
+              const height = pop.scrollHeight;
+              this.appendRows(
+                Math.max(0, this.firstRendered - 35),
+                this.firstRendered,
+                true
+              );
+              pop.scrollTop += pop.scrollHeight - height;
+              return;
+            }
+            if (pop && !this.sourceInput && this.rows.length && pop.scrollTop + pop.clientHeight >= pop.scrollHeight - 12)
               this.appendRows(this.rendered, this.rendered + 35);
           });
           this.popup.addEventListener("click", (e) => {
+            if (this.sourceInput) return;
             e.preventDefault();
             const row = e.target.closest("[data-index]");
             if (row) {
@@ -1994,13 +3511,8 @@ var require_menu = __commonJS({
               if (action) {
                 if (this.selected !== index) {
                   this.resetDelete();
-                  this.items.children[this.selected]?.classList.remove(
-                    "is-selected"
-                  );
-                  this.items.children[this.selected]?.setAttribute(
-                    "aria-selected",
-                    "false"
-                  );
+                  this.items.children[this.selected - this.firstRendered]?.classList.remove("is-selected");
+                  this.items.children[this.selected - this.firstRendered]?.setAttribute("aria-selected", "false");
                   this.selected = index;
                   row.classList.add("is-selected");
                   row.setAttribute("aria-selected", "true");
@@ -2016,6 +3528,8 @@ var require_menu = __commonJS({
         }
         this.releasePreviews();
         this.popup.replaceChildren();
+        this.popup.classList.toggle("ns-route", this.profile.id === "nsLocation");
+        this.popup.classList.toggle("ns-path-mode", this.locating);
         this.items = doc.createElement("div");
         this.items.className = "ns-items";
         this.items.classList.toggle(
@@ -2024,11 +3538,33 @@ var require_menu = __commonJS({
         );
         this.popup.append(this.items);
         this.buildBar();
+        this.locationBar();
+        if (this.sourcePath || !this.profile.route && this.profile.id !== "search" && enabled2(this.plugin.settings, "multi") || this.plugin.settings.quickOnly === void 0)
+          sourceBar(this);
+        const capture = this.rows.findIndex((r) => r.type === "add");
+        if (capture > 0) {
+          const bar = this.popup.querySelector(".ns-bar") || doc.createElement("div");
+          if (!bar.parentElement) {
+            bar.className = "ns-bar";
+            this.popup.prepend(bar);
+          }
+          const b = bar.ownerDocument.createElement("button");
+          b.type = "button";
+          b.className = "ns-scope-link ns-quick-save";
+          b.textContent = "\uFF0B " + (this.rows[capture].local ? this.captureLabel : t2("\u6536\u5F55", "Save"));
+          b.onclick = () => {
+            this.select(capture);
+            void this.accept();
+          };
+          bar.append(b);
+        }
+        this.navBar();
         this.popup.scrollTop = 0;
+        this.firstRendered = 0;
         this.rendered = 0;
         this.syncPickFocus();
         if (!this.rows.length) {
-          this.items.textContent = this.profile.id === "localSave" ? t2(
+          this.items.textContent = this.locating ? t2("\u6CA1\u6709\u5339\u914D\u7684\u6587\u4EF6\u5939\u6216\u7B14\u8BB0", "No matching folders or notes") : this.profile.id === "localSave" ? t2(
             "\u8F93\u5165\u5185\u5BB9\uFF0C\u53EF\u5728\u5206\u9694\u7B26\u540E\u586B\u5199\u522B\u540D",
             "Type content and optionally an alias"
           ) : this.plugin.sources.size || this.profile.source === "local" ? t2("\u6CA1\u6709\u5339\u914D\u9879", "No matches") : t2(
@@ -2062,21 +3598,81 @@ var require_menu = __commonJS({
           },
           { root: this.popup, rootMargin: "80px" }
         );
-        this.appendRows(0, Math.max(35, this.selected + 1));
-        this.popup.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
+        this.firstRendered = Math.max(0, this.selected - 34);
+        this.appendRows(this.firstRendered, this.firstRendered + 35);
+        this.reveal(this.popup.querySelector(".is-selected"));
       }
-      appendRows(first, end) {
+      reveal(item) {
+        if (!item || !this.popup) return;
+        const box = this.popup.getBoundingClientRect(), rect = item.getBoundingClientRect();
+        const top = box.top + (this.popup.querySelector(".ns-bar")?.offsetHeight || 0) + 4;
+        const bottom = box.bottom - (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0);
+        if (rect.top < top) this.popup.scrollTop += rect.top - top;
+        else if (rect.bottom > bottom - 4)
+          this.popup.scrollTop += Math.min(
+            rect.top - top,
+            rect.bottom - bottom + 4
+          );
+      }
+      appendRows(first, end, prepend = false) {
+        const fragment = this.items.ownerDocument.createDocumentFragment();
         this.rows.slice(first, end).forEach((row, offset) => {
           const item = this.popup.ownerDocument.createElement("div");
           item.className = "suggestion-item" + (first + offset === this.selected ? " is-selected" : "");
           item.dataset.index = String(first + offset);
+          if (this.notes.size > 1 && row.source?.path) item.title = row.source.path;
           item.setAttribute("role", "option");
           item.setAttribute(
             "aria-selected",
             String(first + offset === this.selected)
           );
-          this.items.append(item);
-          if (row.type === "entry") {
+          fragment.append(item);
+          if (row.location) {
+            item.classList.add(
+              "ns-location",
+              row.type === "folder" ? "ns-folder" : "ns-note"
+            );
+            item.dataset.depth = String(row.depth);
+            const base = this.folder ? this.folder.split("/").length : 1;
+            item.style.setProperty(
+              "--ns-level",
+              String(Math.min(5, Math.max(0, row.depth - base)))
+            );
+            item.title = row.location;
+            const folder = row.type === "folder";
+            const icon = docLabel(item, "");
+            icon.className = "ns-path-icon";
+            if (setIcon) setIcon(icon, folder ? "folder" : "file-text");
+            else icon.textContent = folder ? "\u25B8" : "\u25C7";
+            const checked = this.pendingLocations.has(row.location);
+            const tick = docLabel(item, checked ? "\u2713" : "+");
+            tick.className = "ns-check-location";
+            tick.classList.toggle("is-marked", checked);
+            tick.title = t2("\u52A0\u5165\u6216\u79FB\u51FA\u8303\u56F4", "Toggle selection");
+            tick.onclick = (e) => {
+              e.stopPropagation();
+              this.selectLocation(row, true);
+            };
+            const label = docLabel(item, "");
+            label.className = "ns-location-label";
+            docLabel(label, row.label);
+            const relative = row.parent.slice(this.folder.length);
+            if (relative) docLabel(label, relative).className = "ns-location-path";
+            docLabel(
+              item,
+              row.type === "folder" ? row.count + t2(" \u7BC7", " notes") : row.aliases.join(" \xB7 ")
+            ).className = "ns-location-detail";
+            if (folder && !this.pendingLocations.size) {
+              const search = docLabel(item, t2("\u641C\u76EE\u5F55", "Search"));
+              search.className = "ns-search-dir";
+              search.title = t2("\u641C\u7D22\u6574\u4E2A\u76EE\u5F55", "Search this folder") + " (Ctrl/\u2318 + Enter)";
+              search.onclick = (e) => {
+                e.stopPropagation();
+                this.selected = first + offset;
+                this.selectLocation(row);
+              };
+            }
+          } else if (row.type === "entry") {
             const preview = item.ownerDocument.createElement("div");
             preview.className = "markdown-rendered note-snippet-preview";
             item.setAttribute("aria-label", row.body);
@@ -2087,13 +3683,50 @@ var require_menu = __commonJS({
                 row.source.canvas ? t2("\u672C\u767D\u677F", "Canvas") : this.owner?.canvas ? t2("\u539F\u7B14\u8BB0", "Note") : t2("\u672C\u7BC7", "Local")
               );
               tag.title = row.source.path;
-              tag.className = "ns-local";
+              const n = this.plugin.library?.usage?.[noteKey2(this.owner?.path)]?.[row.entry.key]?.n;
+              if (n >= 5 && enabled2(this.plugin.settings, "custom") && this.plugin.settings.track !== false && this.plugin.settings.source && this.plugin.canPromote?.(row) !== false) {
+                tag.textContent += t2(
+                  " \xB7 \u5DF2\u7528 " + n + " \u6B21\uFF0C\u5EFA\u8BAE\u8F6C\u901A\u7528",
+                  " \xB7 Used " + n + " times \xB7 Promote?"
+                );
+                tag.classList.add("ns-frequent");
+              }
+              tag.classList.add("ns-local");
+            }
+            if (row.origins?.size > 1) {
+              const tag = docLabel(item, row.origins.size + t2(" \u7BC7", " notes"));
+              tag.className = "ns-local ns-shared";
+              tag.title = [...row.origins].slice(0, 30).join("\n");
+              tag.onclick = (e) => {
+                e.stopPropagation();
+                showSources(this, row.origins);
+              };
+            } else if (this.notes.size > 1 && this.profile.route) {
+              const tag = docLabel(
+                item,
+                row.source.path.split("/").pop().replace(/\.md$/i, "")
+              );
+              tag.title = row.source.path;
+              tag.className = "ns-local ns-file-tag";
             }
             this.observer.observe(preview);
           } else {
-            item.textContent = row.type === "heading" ? "\u25B8 " + row.label : row.type === "alias" ? (row.alias ? t2("\u6DFB\u52A0\u522B\u540D", "Add alias") : t2("\u6E05\u9664\u522B\u540D", "Clear aliases")) + " \xB7 " + row.label + (row.alias ? " \u2192 " + row.alias : "") + " \xB7 " + row.source.path : row.local ? this.captureLabel + (row.alias ? " \xB7 " + row.alias : "") : t2("\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Save to default note");
+            item.textContent = row.type === "heading" ? (this.locations && row.heading ? "H" + row.path.length + "  " : "\u25B8 ") + row.label : row.type === "alias" ? (row.alias ? t2("\u6DFB\u52A0\u522B\u540D", "Add alias") : t2("\u6E05\u9664\u522B\u540D", "Clear aliases")) + " \xB7 " + row.label + (row.alias ? " \u2192 " + row.alias : "") + " \xB7 " + row.source.path : row.local ? this.captureLabel + (row.alias ? " \xB7 " + row.alias : "") : t2("\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Save to default note");
           }
-          const actions = this.plugin.canDelete?.(row) ? ["delete", "edit"] : row.type === "heading" && row.heading && this.plugin.writable?.(row.source) ? ["delete", "edit"] : [];
+          if (row.type === "heading" && this.profile.id === "search" && row.source?.path === this.plugin.settings.source) {
+            docLabel(item, t2("\u21B5 \u8865\u5168\u8DEF\u5F84", "\u21B5 Complete path")).className = "ns-location-detail";
+          }
+          if (row.type === "add" && row.path?.length) {
+            const label = row.path.join("/");
+            const isNew = !this.plugin.index.headings.some(
+              (h) => h.source?.path === this.plugin.settings.source && h.path.join("/") === label
+            );
+            docLabel(
+              item,
+              (isNew ? t2("\u65B0\u5EFA\u5206\u7EC4 \xB7 ", "New group \xB7 ") : t2("\u5B58\u5230 \xB7 ", "Save in \xB7 ")) + label
+            ).className = "ns-location-detail";
+          }
+          const actions = row.origins?.size > 1 ? [] : this.plugin.canDelete?.(row) ? ["edit", "delete"] : row.type === "heading" && row.heading && this.plugin.writable?.(row.source) ? ["edit", "delete"] : [];
           const key = this.directKey(row, first + offset);
           if (key) {
             const k = docLabel(item, key.toUpperCase());
@@ -2102,6 +3735,8 @@ var require_menu = __commonJS({
           }
           if (row.entry?.localId && this.plugin.canPromote?.(row) !== false)
             actions.push("promote");
+          if (enabled2(this.plugin.settings, "custom") && this.plugin.settings.showBind === true && !this.plugin.modal && row.type === "entry" && row.entry?.key && !row.entry.localId && !row.origins && this.profile.sort !== "fixed")
+            actions.push("bind");
           for (const action of actions) {
             const button = item.ownerDocument.createElement("button");
             button.type = "button";
@@ -2110,13 +3745,20 @@ var require_menu = __commonJS({
             button.className = "note-snippets-delete";
             button.setAttribute("aria-label", this.actionLabel(action));
             button.textContent = this.actionLabel(action);
-            button.title = button.textContent + " \xB7 " + row.source.path;
+            button.title = button.textContent + (action === "bind" ? " Ctrl+Shift+B" : action === "edit" ? " Ctrl+Shift+E" : "") + " \xB7 " + row.source.path;
             item.append(button);
           }
         });
-        this.rendered = Math.min(this.rows.length, end);
+        if (prepend) {
+          this.items.prepend(fragment);
+          this.firstRendered = first;
+        } else {
+          this.items.append(fragment);
+          this.rendered = Math.min(this.rows.length, end);
+        }
       }
       actionLabel(action) {
+        if (action === "bind") return t2("\u7ED1\u952E", "Bind");
         if (action === "promote") return t2("\u8F6C\u901A\u7528", "Promote");
         return action === "delete" ? t2("\u5220\u9664", "Delete") : t2("\u7F16\u8F91", "Edit");
       }
@@ -2137,15 +3779,16 @@ var require_menu = __commonJS({
         this.deleteAction = null;
       }
       runAction(row, action) {
+        if (row?.origins?.size > 1) return;
         if (action === "promote") {
           if (this.saving) return;
           this.saving = true;
           this.resetDelete();
-          const from2 = this.from, doc2 = this.view.state.doc, head2 = this.head;
+          const from = this.from, doc = this.view.state.doc, head = this.head;
           return this.plugin.promote(row).then(() => {
-            if (this.from === from2 && this.view.state.doc === doc2 && this.head === head2) {
+            if (this.from === from && this.view.state.doc === doc && this.head === head) {
               this.close();
-              this.replace(from2, head2, "");
+              this.replace(from, head, "");
             }
             new Notice2(t2("\u5DF2\u8F6C\u4E3A\u901A\u7528\u7D20\u6750", "Moved to the default note"));
           }).catch((e) => new Notice2(e.message)).finally(() => {
@@ -2153,21 +3796,86 @@ var require_menu = __commonJS({
           });
         }
         if (action === "delete" && !row.heading) return this.requestDelete(row);
-        if (!row.entry?.localId && !this.plugin.writable(row.source)) return;
-        const { from, head } = this, doc = this.view.state.doc;
+        if (action !== "bind" && !row.entry?.localId && !this.plugin.writable(row.source))
+          return;
+        this.openDialog(action, row);
+      }
+      // An unchanged editor can safely resume the menu after dismissing a dialog.
+      openDialog(action, row) {
+        const {
+          from,
+          head,
+          profile,
+          locked,
+          scope,
+          sourcePath,
+          pathText,
+          filterTerm,
+          termSources,
+          pick,
+          folder,
+          locations,
+          levels,
+          pendingLocations,
+          selected
+        } = this;
+        const v = this.view, doc = v.state.doc;
+        const unchanged = () => v.dom.isConnected && v.state.doc === doc && this.head === head && v.state.selection.main.empty;
         this.close();
-        const ModalClass = action === "delete" ? DeleteHeadingModal : EditSnippetModal2;
-        new ModalClass(this.plugin, row, () => {
-          if (this.view.dom.isConnected && this.view.state.doc === doc && this.head === head)
+        let saved = false;
+        const done = () => {
+          saved = true;
+          if (unchanged()) {
             this.replace(from, head, "");
-        }).open();
+            v.focus();
+          }
+          if (action === "bind") new Notice2(t2("\u56FA\u5B9A\u952E\u4F4D\u5DF2\u4FDD\u5B58", "Key saved"));
+        };
+        const Class = action === "bind" ? require_bind_slot().BindModal : action === "delete" ? DeleteHeadingModal : EditSnippetModal2;
+        const modal = new Class(
+          this.plugin,
+          action === "bind" ? row.entry : row,
+          done
+        );
+        const onClose = modal.onClose?.bind(modal);
+        modal.onClose = () => {
+          onClose?.();
+          this.win.requestAnimationFrame(() => {
+            if (saved || modal.busy || this.destroyed || this.from !== null || !unchanged())
+              return;
+            const active = v.dom.ownerDocument.activeElement;
+            if (active && active !== v.dom.ownerDocument.body && !v.dom.contains(active) && active.isConnected && !modal.modalEl?.contains(active))
+              return;
+            v.focus();
+            Object.assign(this, {
+              from,
+              profile,
+              locked,
+              scope,
+              sourcePath,
+              pathText,
+              filterTerm,
+              termSources,
+              pick,
+              folder,
+              locations,
+              levels,
+              pendingLocations,
+              lastQuery: null
+            });
+            this.refresh();
+            if (this.rows.length)
+              this.select(Math.min(selected, this.rows.length - 1));
+          });
+        };
+        modal.open();
       }
       async requestDelete(row) {
         if (this.deleting || !this.plugin.canDelete?.(row)) return;
         if (this.plugin.settings.confirmDelete && (this.deleteAction?.row !== row || this.deleteAction.action !== "delete")) {
           this.selectAction(
             row,
-            this.items.children[this.selected].querySelector(
+            this.items.children[this.selected - this.firstRendered].querySelector(
               '[data-action="delete"]'
             )
           );
@@ -2191,7 +3899,9 @@ var require_menu = __commonJS({
       position() {
         if (!this.popup) return;
         const pop = this.popup;
-        const rect = this.view.coordsAtPos(this.head);
+        const caret = this.view.coordsAtPos(this.head);
+        const anchor = this.profile?.id === "nsLocation" ? this.view.coordsAtPos(this.from) : null;
+        const rect = caret && anchor ? { left: anchor.left, top: caret.top, bottom: caret.bottom } : caret;
         if (this.popup !== pop || !pop.isConnected) return;
         if (!rect) {
           this.close();
@@ -2211,23 +3921,35 @@ var require_menu = __commonJS({
         const below = bottom + 4;
         const roomBelow = Math.max(0, win.innerHeight - below - 4);
         const roomAbove = Math.max(0, top - 8);
+        const scoped = this.profile?.id === "nsLocation";
+        const above = scoped && roomBelow < Math.min(380, win.innerHeight * 0.52) && roomAbove > roomBelow;
         pop.style.setProperty(
           "--snippet-room",
-          Math.max(roomBelow, roomAbove) + "px"
+          (scoped ? above ? roomAbove : roomBelow : Math.max(roomBelow, roomAbove)) + "px"
         );
         pop.style.left = Math.max(4, Math.min(left, win.innerWidth - pop.offsetWidth - 6)) + "px";
-        pop.style.top = (pop.offsetHeight <= roomBelow ? below : Math.max(4, top - pop.offsetHeight - 4)) + "px";
+        pop.style.top = ((scoped ? !above : pop.offsetHeight <= roomBelow) ? below : Math.max(4, top - pop.offsetHeight - 4)) + "px";
       }
       async accept() {
         const row = this.rows[this.selected];
         if (!row) return;
         const from = this.from, head = this.head;
+        if (row.location) {
+          this.enterFolder(row);
+          return;
+        }
         if (row.type === "heading") {
-          const prefix = this.prefix + row.path.join("/") + "/";
-          this.scope = { prefix, source: row.source };
+          this.rememberLevel();
+          const group = row.path.join("/") + "/";
+          const prefix = this.inputRoot + (this.locations ? "" : group);
+          this.scope = {
+            prefix,
+            source: row.source,
+            group: this.locations ? group : ""
+          };
+          this.lastQuery = null;
           this.locked = this.profile;
-          this.replace(from, head, prefix);
-          this.refresh();
+          this.setSearchText(prefix);
           return;
         }
         if (row.type === "alias") {
@@ -2244,6 +3966,7 @@ var require_menu = __commonJS({
             await this.plugin.editSnippet(row, {
               alias,
               term: row.entry?.body,
+              mathPreview: row.entry?.mathPreview,
               path: row.entry?.path
             });
             if (this.from === from && this.head === head && this.query() === raw) {
@@ -2287,14 +4010,39 @@ var require_menu = __commonJS({
         this.close();
         this.replace(from, head, text, from + (stops[0]?.pos ?? text.length));
         this.trail.enter(from, text.length, stops);
+        if (stops.length) this.showField();
         if (row.type === "entry") this.plugin.used?.(row.entry, this.owner?.path);
         return row;
+      }
+      showField() {
+        this.fieldTip?.remove();
+        this.fieldTip = null;
+        if (this.plugin.modal || this.plugin.settings.showHints === false || !this.trail.active || this.trail.positions.length < 2 || this.from !== null || !this.focused)
+          return;
+        const doc = this.view.dom.ownerDocument;
+        const rect = this.view.coordsAtPos?.(this.head);
+        if (!rect) return;
+        const tip = doc.createElement("div");
+        this.fieldTip = tip;
+        tip.className = "ns-field-tip";
+        tip.textContent = this.trail.i + 1 + " / " + this.trail.positions.length + "   Tab \u21B9";
+        tip.style.left = Math.max(4, Math.min(rect.left, doc.defaultView.innerWidth - 110)) + "px";
+        tip.style.top = (rect.top > 35 ? rect.top - 31 : rect.bottom + 4) + "px";
+        doc.body.append(tip);
+        this.win.setTimeout(() => {
+          tip.remove();
+          if (this.fieldTip === tip) this.fieldTip = null;
+        }, 1050);
       }
       savedNotice() {
         new Notice2(t2("\u5DF2\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Saved to default note"));
       }
       activate(key) {
         this.view.contentDOM.focus();
+        if (this.from !== null && this.query() != null) {
+          if (key === "nsLocation") return this.chooseSource();
+          if (key === "nsVault") return this.allNotes();
+        }
         this.switchProfile(key, false);
       }
       activationBinding(event) {
@@ -2332,6 +4080,33 @@ var require_menu = __commonJS({
             eat();
           return;
         }
+        if (this.from !== null && !e.shiftKey && !e.metaKey && !e.ctrlKey && e.altKey) {
+          const k = e.key.toLowerCase();
+          if (k === "arrowup" && this.hasParent) {
+            eat();
+            if (!e.repeat) this.goBack();
+            return;
+          }
+        }
+        if (this.from !== null && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !e.defaultPrevented) {
+          const k = e.key.toLowerCase();
+          const action = k === "b" ? "bind" : k === "e" ? "edit" : null;
+          if (action && this.items?.children[this.selected - this.firstRendered]?.querySelector(
+            'button[data-action="' + action + '"]'
+          )) {
+            eat();
+            if (!e.repeat) void this.runAction(this.rows[this.selected], action);
+            return;
+          }
+        }
+        if (this.locating && (e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.altKey && !e.shiftKey && (this.pendingLocations.size || this.rows[this.selected]?.location)) {
+          eat();
+          if (!e.repeat)
+            this.selectLocation(
+              this.pendingLocations.size ? { location: [...this.pendingLocations][0] } : this.rows[this.selected]
+            );
+          return;
+        }
         const activation = this.activationBinding(e);
         if (activation) {
           eat();
@@ -2344,6 +4119,40 @@ var require_menu = __commonJS({
           this.refresh();
           if (this.from !== null && !modified) {
             const row = this.rows[this.selected];
+            if (!e.shiftKey && !this.deleteAction && e.key === "ArrowLeft" && this.hasParent) {
+              eat();
+              if (!e.repeat) this.goBack();
+              return;
+            }
+            if (!e.shiftKey && row?.origins?.size > 1 && e.key === "ArrowRight") {
+              eat();
+              showSources(this, row.origins);
+              return;
+            }
+            if (!e.shiftKey && this.locating && ["Tab", "ArrowRight"].includes(e.key)) {
+              eat();
+              if (!e.repeat) this.enterFolder(row);
+              return;
+            }
+            if (this.locating && e.key === "Enter") {
+              eat();
+              if (!e.repeat) {
+                if (e.shiftKey) this.selectLocation(row, true);
+                else this.enterFolder(row);
+              }
+              return;
+            }
+            if (e.key === "Backspace" && !this.deleteAction && this.hasParent && this.query() === (this.scope?.prefix ?? (this.locating ? this.prefix + this.folder : this.inputRoot))) {
+              eat();
+              if (!e.repeat) this.goBack();
+              return;
+            }
+            if (this.locating && e.key === " ") {
+              eat();
+              this.replace(this.head, this.head, " ");
+              this.refresh();
+              return;
+            }
             if (this.shortcut(e, row)) {
               eat();
               return;
@@ -2355,9 +4164,7 @@ var require_menu = __commonJS({
             if (["ArrowRight", "ArrowLeft"].includes(e.key) && !e.shiftKey) {
               eat();
               const buttons = Array.from(
-                this.items.children[this.selected]?.querySelectorAll(
-                  "button[data-action]"
-                ) || []
+                this.items.children[this.selected - this.firstRendered]?.querySelectorAll("button[data-action]") || []
               );
               const at = buttons.indexOf(this.deleteAction?.button);
               const next = e.key === "ArrowRight" ? Math.min(at + 1, buttons.length - 1) : at - 1;
@@ -2402,7 +4209,7 @@ var require_menu = __commonJS({
               return;
             }
             const mode = this.plugin.settings.confirmKey;
-            const confirm = e.key === "Enter" && mode !== "space" || e.key === " " && !e.shiftKey && mode !== "enter";
+            const confirm = e.key === "Enter" && (mode !== "space" || row?.type === "add" || row?.type === "alias") || e.key === " " && !e.shiftKey && mode !== "enter";
             if (confirm && this.rows.length) {
               eat();
               void this.accept(e.key);
@@ -2429,6 +4236,7 @@ var require_menu = __commonJS({
           if (anchor !== null) {
             eat();
             v.dispatch({ selection: { anchor }, scrollIntoView: true });
+            this.showField();
             return;
           }
         }
@@ -2474,6 +4282,8 @@ var require_menu = __commonJS({
         }
       }
       destroy() {
+        this.destroyed = true;
+        this.fieldTip?.remove();
         this.win.cancelAnimationFrame(this.frame);
         this.close(false);
         this.view.contentDOM.removeEventListener(
@@ -2541,8 +4351,8 @@ var require_settings_view = __commonJS({
       return item.alias?.split("\u3001")[0] || item.body.split("\n")[0].slice(0, 14);
     }
     function readOnlyDemo(tab, el, sample) {
-      const p = tab.plugin, s = p.settings, example = !p.index.entries.length;
-      let provider = p;
+      const p = tab.plugin, s = p.settings, ordinary = s.quickOnly && s.source ? p.sources.get(p.app.vault.getFileByPath(s.source))?.indexed : p.index, example = !ordinary?.entries.length;
+      let provider = ordinary && ordinary !== p.index ? Object.assign(Object.create(p), { index: ordinary }) : p;
       if (example) {
         const index = indexNote2(sample);
         for (const k of ["entries", "headings", "shortcuts"])
@@ -2557,7 +4367,7 @@ var require_settings_view = __commonJS({
         text: example ? t2("\u793A\u4F8B\u7D20\u6750 \xB7 \u4E0D\u5199\u5165\u7B14\u8BB0", "Sample \xB7 Preview only") : t2("\u4F7F\u7528\u5F53\u524D\u7D20\u6750 \xB7 \u4E0D\u8BB0\u5F55\u64CD\u4F5C", "Your snippets \xB7 Preview only")
       });
       const help = box.createDiv({ cls: "ns-help" });
-      const route = profiles2(s)[0], toggle = keysFor(s, route).toggle, prefix = s.characterTriggers ? s.trigger : "";
+      const route = { ...profiles2(s)[0], source: "all" }, toggle = keysFor(s, route).toggle, prefix = s.characterTriggers ? s.trigger : "";
       help.setText(
         !prefix ? t2(
           "\u5728\u7B14\u8BB0\u91CC\u8FD0\u884C\u300C\u641C\u7D22\u7D20\u6750\u300D\uFF0C\u518D\u8F93\u5165\u522B\u540D\u6216\u539F\u6587\u3002",
@@ -2747,16 +4557,15 @@ var require_settings_view = __commonJS({
       });
       name.createDiv({
         cls: "ns-help",
-        text: has ? t2("\u5DF2\u52A0\u8F7D ", "Loaded ") + p.index.entries.length + t2(" \u6761\u901A\u7528\u7D20\u6750\uFF0C\u6765\u81EA ", " snippets from ") + p.sources.size + t2(" \u7BC7\u7B14\u8BB0", p.sources.size === 1 ? " note" : " notes") : t2(
-          p.index.entries.length ? "\u5DF2\u4ECE\u6807\u7B7E\u6765\u6E90\u52A0\u8F7D " + p.index.entries.length + " \u6761\u7D20\u6750\u3002\u9009\u62E9\u9ED8\u8BA4\u7B14\u8BB0\u540E\u5373\u53EF\u6536\u5F55\u3002" : "\u5148\u7528\u793A\u4F8B\u8BD5\u641C\uFF0C\u51C6\u5907\u597D\u540E\u518D\u8FDE\u63A5\u81EA\u5DF1\u7684\u7B14\u8BB0\u3002",
-          p.index.entries.length ? "Loaded " + p.index.entries.length + " snippets from tagged notes. Choose a note to save new ones." : "Try a sample below or connect a note."
+        text: has ? t2("\u9ED8\u8BA4\u7B14\u8BB0 \xB7 ", "Default note \xB7 ") + p.index.entries.filter((e) => e.source.path === s.source).length + t2(" \u6761\u7D20\u6750", " snippets") : t2(
+          "\u5148\u7528\u793A\u4F8B\u8BD5\u641C\uFF0C\u51C6\u5907\u597D\u540E\u518D\u8FDE\u63A5\u81EA\u5DF1\u7684\u7B14\u8BB0\u3002",
+          "Try a sample below or connect a note."
         )
       });
       button(
         summary,
-        has ? t2("\u7BA1\u7406\u6765\u6E90", "Sources") : t2("\u9009\u62E9\u7B14\u8BB0", "Choose note"),
+        has ? t2("\u66F4\u6362\u7B14\u8BB0", "Change note") : t2("\u9009\u62E9\u7B14\u8BB0", "Choose note"),
         () => {
-          tab.collection = "default";
           tab.show("source");
         },
         "folder-open",
@@ -2830,7 +4639,7 @@ var require_settings_view = __commonJS({
       nav.setAttribute("aria-label", "Note Snippets");
       const tabs = [
         ["home", "house", t2("\u6982\u89C8", "Overview")],
-        ["source", "files", t2("\u7D20\u6750\u7BA1\u7406", "Library")],
+        ["source", "files", t2("\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0", "Default note")],
         ["typing", "keyboard", t2("\u6309\u952E\u4E0E\u7F16\u8F91", "Controls")],
         ["advanced", "layers", t2("\u9AD8\u7EA7\u529F\u80FD", "Advanced")]
       ];
@@ -2862,8 +4671,7 @@ var require_Sample_snippets = __commonJS({
 // src/profile-ui.js
 var require_profile_ui = __commonJS({
   "src/profile-ui.js"(exports2, module2) {
-    var { readBindings, label } = require_hotkeys();
-    var { Platform } = require("obsidian");
+    var { shortcutButton } = require_hotkeys();
     var { starts } = require_triggers();
     var { Modal, Setting, Notice: Notice2, FuzzySuggestModal } = require("obsidian");
     var {
@@ -2889,7 +4697,7 @@ var require_profile_ui = __commonJS({
     }
     function choose(el, name, opts, val, fn) {
       return new Setting(el).setName(name).addDropdown((d) => {
-        for (const [key, label2] of Object.entries(opts)) d.addOption(key, label2);
+        for (const [key, label] of Object.entries(opts)) d.addOption(key, label);
         d.setValue(val).onChange(fn);
       });
     }
@@ -2930,12 +4738,12 @@ var require_profile_ui = __commonJS({
           ) : ""
         );
       };
-      for (const [k, label2] of Object.entries(labels)) {
-        const row = edit(grid, label2, keys2[k], (v) => {
+      for (const [k, label] of Object.entries(labels)) {
+        const row = edit(grid, label, keys2[k], (v) => {
           keys2[k] = v;
           check();
         });
-        row.settingEl.querySelector("input").setAttribute("aria-label", label2);
+        row.settingEl.querySelector("input").setAttribute("aria-label", label);
         if (k === "direct") row.settingEl.addClass("ns-wide");
       }
       check();
@@ -2954,10 +4762,10 @@ var require_profile_ui = __commonJS({
         );
       return !!error;
     }
-    function details(el, label2, open = false) {
+    function details(el, label, open = false) {
       const d = el.createEl("details", { cls: "ns-details" });
       d.open = open;
-      d.createEl("summary", { text: label2 });
+      d.createEl("summary", { text: label });
       return d;
     }
     var SlotPicker = class extends FuzzySuggestModal {
@@ -3018,8 +4826,8 @@ var require_profile_ui = __commonJS({
             t2("\u7559\u7A7A\u4EC5\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E", "Blank for command only")
           ).setDesc(
             t2(
-              "\u4FDD\u5B58\u540E\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91 \u2192 \u5FEB\u6377\u952E\u300D\u9009\u62E9\u6B64\u65B9\u6848\u8FDB\u884C\u7ED1\u5B9A\u3002",
-              "After saving, select the profile in Controls \u2192 Hotkeys."
+              "\u4FDD\u5B58\u540E\u5728\u65B9\u6848\u65C1\u8BBE\u7F6E\u5FEB\u6377\u952E\u3002",
+              "After saving, use Set hotkey beside the profile."
             )
           );
           choose(
@@ -3215,7 +5023,7 @@ var require_profile_ui = __commonJS({
         keys(el, [first]);
         icon(el, "arrow-right");
         el.createSpan({
-          text: p.source === "group" ? p.group || t2("\u6307\u5B9A\u5206\u7EC4", "Group") : p.source === "local" ? t2("\u672C\u7BC7", "This note") : p.source === "file" ? p.file || t2("\u6765\u6E90\u7B14\u8BB0", "Source note") : p.source === "default" ? t2("\u9ED8\u8BA4\u7B14\u8BB0", "Default note") : p.id === "browse" ? t2("\u5206\u7EC4", "Groups") : t2("\u5168\u90E8\u7D20\u6750", "All snippets")
+          text: p.source === "quick" ? t2("\u9ED8\u8BA4\u4E0E\u4E34\u65F6\u7D20\u6750", "Default + local") : p.source === "group" ? p.group || t2("\u6307\u5B9A\u5206\u7EC4", "Group") : p.source === "local" ? t2("\u672C\u7BC7", "This note") : p.source === "file" ? p.file || t2("\u6765\u6E90\u7B14\u8BB0", "Source note") : p.source === "default" ? t2("\u9ED8\u8BA4\u7B14\u8BB0", "Default note") : p.id === "browse" ? t2("\u5206\u7EC4", "Groups") : t2("\u5168\u90E8\u7D20\u6750", "All snippets")
         });
         icon(el, "arrow-right");
         el.createSpan({
@@ -3259,6 +5067,7 @@ var require_profile_ui = __commonJS({
             );
           if (builtin.includes(p.id)) {
             const { id, trigger, ...opts } = p;
+            if (opts.source === "quick") delete opts.source;
             s[id === "search" ? "primary" : "browser"] = opts;
           } else {
             if (!p.name || s.profiles.some((x) => x.name === p.name && x.id !== p.id))
@@ -3347,14 +5156,13 @@ var require_profile_ui = __commonJS({
       for (const p of [...profiles2(s).slice(0, 2), ...s.profiles]) {
         const core = builtin.includes(p.id);
         const cmd = p.id === "search" ? "search-snippets" : p.id === "browse" ? "browse-snippet-headings" : "profile-" + p.id;
-        const shortcuts = readBindings(plugin.app, plugin.manifest.id + ":" + cmd);
         const row = new Setting(group).setName(title(p)).setDesc(
           [
             sorts()[p.sort],
-            shortcuts === null ? t2("\u5FEB\u6377\u952E\u65E0\u6CD5\u8BFB\u53D6", "Hotkeys unavailable") : shortcuts.length ? shortcuts.map((k) => label(k, Platform?.isMacOS || Platform?.isIosApp)).join(" / ") : t2("\u672A\u8BBE\u5FEB\u6377\u952E", "No hotkey"),
             p.mode === "pick" ? t2("\u6253\u5F00\u5373\u9009", "Select first") : t2("\u6253\u5F00\u540E\u641C\u7D22", "Type to search")
           ].join("  \xB7  ")
         );
+        if (!core && p.enabled !== false) shortcutButton(plugin, row, cmd);
         const badge = row.settingEl.createDiv({ cls: "ns-badge" });
         row.settingEl.prepend(badge);
         keys(badge, [
@@ -3464,241 +5272,6 @@ var require_profile_ui = __commonJS({
       });
     }
     module2.exports = { profileSettings, usageSettings };
-  }
-});
-
-// src/config.js
-var require_config = __commonJS({
-  "src/config.js"(exports2, module2) {
-    var { library, keysFor, keyError } = require_profiles();
-    var { collision, starts } = require_triggers();
-    var SCHEMA = 2;
-    var defaults = {
-      source: "",
-      sourceTag: "#tp",
-      trigger: "//",
-      browseTrigger: "///",
-      localTrigger: "",
-      aliasSeparator: "|",
-      confirmKey: "both",
-      characterTriggers: true,
-      dualTriggers: false,
-      deleteTagged: false,
-      confirmDelete: true,
-      compactEditor: false
-    };
-    var plain = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
-    function validPath(s) {
-      return typeof s === "string" && s.length > 0 && !s.split("/").some((x) => !x || x === "." || x === ".." || /[\\:\r\n\0]/.test(x));
-    }
-    function validLocalOwner(key) {
-      if (!key.startsWith("N:")) return false;
-      const id = key.slice(2);
-      if (validPath(id)) return true;
-      const external = /^file:[a-z]:\/(.+\.(?:md|canvas))$/i.exec(id);
-      return !!external && validPath(external[1]);
-    }
-    function assert(ok, msg = "\u65E0\u6548\u7684\u8BBE\u7F6E\u6587\u4EF6 / Invalid settings") {
-      if (!ok) throw Error(msg);
-    }
-    function validTriggers(s, other) {
-      const list = [
-        s.trigger,
-        s.browseTrigger,
-        s.localTrigger,
-        ...s.profiles.map((p) => p.trigger)
-      ].filter(Boolean);
-      if (typeof s.trigger !== "string" || typeof s.browseTrigger !== "string" || list.some((v) => typeof v !== "string" || /\s/.test(v)))
-        throw Error("\u89E6\u53D1\u7B26\u4E0D\u80FD\u5305\u542B\u7A7A\u767D / No whitespace in triggers");
-      const pair = collision(list, s.dualTriggers);
-      if (pair) throw Error("\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger conflict \xB7 " + pair.join(" = "));
-      if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
-        throw Error("\u522B\u540D\u5206\u9694\u7B26\u65E0\u6548 / Invalid separator");
-      if (other?.characterTriggers !== false && other && s.characterTriggers) {
-        const used = [
-          other.trigger,
-          other.browseTrigger,
-          other.localTrigger,
-          ...(other.profiles || []).filter((p) => p.enabled !== false).map((p) => p.trigger)
-        ].filter(Boolean);
-        if (list.some(
-          (k) => used.some(
-            (u) => starts(k, u, s.dualTriggers || other.dualTriggers) || starts(u, k, s.dualTriggers || other.dualTriggers)
-          )
-        ))
-          throw Error(
-            "\u4E0E\u540C\u65F6\u542F\u7528\u7684\u53E6\u4E00\u7248\u672C\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger overlaps another active version"
-          );
-      }
-    }
-    function migrate(saved, version) {
-      assert(plain(saved));
-      assert(
-        saved.schema === void 0 || Number.isInteger(saved.schema) && saved.schema <= SCHEMA,
-        "\u914D\u7F6E\u7248\u672C\u4E0D\u517C\u5BB9 / Incompatible settings version"
-      );
-      const s = {
-        ...defaults,
-        browseTrigger: (saved.trigger || defaults.trigger) + "/",
-        ...saved,
-        advanced: saved.advanced ?? !!(saved.library || saved.profiles?.length || saved.localTrigger || saved.primary || saved.keys),
-        profiles: saved.profiles || [],
-        sourceMode: saved.sourceMode ?? "mixed",
-        include: saved.include ?? [],
-        exclude: saved.exclude ?? [],
-        progress: { done: [], steps: {}, choices: {}, ...saved.progress },
-        schema: SCHEMA,
-        lastVersion: version
-      };
-      s.library = library(saved.library);
-      return s;
-    }
-    function validate(s) {
-      assert(["mixed", "only", "all"].includes(s.sourceMode));
-      assert(
-        [
-          s.sourceTag,
-          s.source,
-          s.trigger,
-          s.browseTrigger,
-          s.localTrigger,
-          s.aliasSeparator
-        ].every((v) => typeof v === "string")
-      );
-      assert(!s.source || validPath(s.source) && /\.md$/i.test(s.source));
-      assert(!s.sourceTag || /^#[\p{L}\p{N}\p{M}_/-]+$/u.test(s.sourceTag));
-      assert(["both", "space", "enter"].includes(s.confirmKey));
-      for (const k of [
-        "advanced",
-        "confirmDelete",
-        "deleteTagged",
-        "compactEditor",
-        "characterTriggers",
-        "dualTriggers",
-        "track"
-      ])
-        assert(s[k] === void 0 || typeof s[k] === "boolean");
-      for (const list of [s.include, s.exclude])
-        assert(
-          Array.isArray(list) && list.every(
-            (r) => plain(r) && validPath(r.path) && ["folder", "note"].includes(r.kind) && typeof r.deep === "boolean"
-          )
-        );
-      assert(
-        Array.isArray(s.profiles) && s.profiles.every(
-          (p) => plain(p) && typeof p.name === "string" && typeof p.trigger === "string" && typeof p.id === "string" && /^[a-zA-Z0-9_-]+$/.test(p.id) && !["search", "browse", "localSave"].includes(p.id)
-        )
-      );
-      assert(new Set(s.profiles.map((p) => p.id)).size === s.profiles.length);
-      validTriggers(s);
-      for (const p of [{}, s.primary, s.browser, ...s.profiles]) {
-        if (p === void 0) continue;
-        assert(plain(p));
-        const ks = keysFor(s, p);
-        assert(
-          Object.values(ks).every((v) => typeof v === "string") && !keyError(ks),
-          "\u6309\u952E\u914D\u7F6E\u51B2\u7A81 / Invalid selection keys"
-        );
-        assert(
-          !p.slots || Array.isArray(p.slots) && p.slots.every((k) => k === null || typeof k === "string")
-        );
-        assert(
-          !p.source || ["all", "default", "local", "group", "file"].includes(p.source)
-        );
-        assert(
-          !p.sort || ["original", "smart", "fixed", "recent", "frequent"].includes(p.sort)
-        );
-        assert(!p.mode || ["pick", "search"].includes(p.mode));
-        assert(!p.group || typeof p.group === "string");
-        assert(!p.file || validPath(p.file));
-        assert(p.limit == null || Number.isInteger(p.limit) && p.limit >= 0);
-      }
-      assert(
-        plain(s.progress) && Array.isArray(s.progress.done) && plain(s.progress.steps) && plain(s.progress.choices)
-      );
-      for (const [key, i] of Object.entries(s.progress.steps))
-        assert(
-          ["basic", "rank", "slots", "local", "canvas", "pick", "nest"].includes(
-            key
-          ) && Number.isInteger(i) && i >= 0 && i < 6
-        );
-      const ids = /* @__PURE__ */ new Set();
-      for (const [k, items] of Object.entries(s.library.notes)) {
-        assert(validLocalOwner(k) && Array.isArray(items));
-        for (const e of items) {
-          assert(
-            plain(e) && typeof e.localId === "string" && !ids.has(e.localId) && typeof e.body === "string" && typeof e.alias === "string" && (!e.mathPreview || typeof e.mathPreview === "string")
-          );
-          ids.add(e.localId);
-        }
-      }
-      for (const [k, h] of Object.entries(s.library.usage)) {
-        assert((k === "global" || k.startsWith("N:")) && plain(h));
-        for (const stat of Object.values(h))
-          assert(
-            plain(stat) && Number.isFinite(stat.time) && Number.isFinite(stat.n)
-          );
-      }
-      return s;
-    }
-    function decode(text, current, version, full) {
-      const raw = JSON.parse(text, (key, v) => {
-        assert(!["__proto__", "constructor", "prototype"].includes(key));
-        return v;
-      });
-      const input = raw?.format === "note-snippets" ? raw.settings : raw;
-      assert(
-        plain(input) && typeof input.trigger === "string" && typeof input.source === "string" && typeof input.aliasSeparator === "string"
-      );
-      assert(
-        !input.library || plain(input.library) && plain(input.library.notes) && plain(input.library.usage)
-      );
-      if (full) assert(input.library, "\u6587\u4EF6\u4E0D\u542B\u7D20\u6750\u6570\u636E / Missing library");
-      const merged = full || input.schema >= 2 ? { ...input } : { ...current, ...input };
-      if (!full) {
-        merged.library = current.library;
-        merged.progress = current.progress;
-      }
-      return validate(migrate(merged, version));
-    }
-    function encode(s, full) {
-      const out = { ...s };
-      if (!full) {
-        delete out.library;
-        delete out.progress;
-      }
-      return JSON.stringify({ format: "note-snippets", settings: out }, null, 2);
-    }
-    async function backup(p, s, reason) {
-      const adapter = p.app.vault.adapter, folder = p.manifest.dir + "/backups";
-      if (!await adapter.exists(folder)) await adapter.mkdir(folder);
-      const file = folder + "/" + (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-") + "-" + reason + ".json";
-      const raw = JSON.stringify(s, null, 2);
-      await adapter.write(file, raw);
-      if (await adapter.read(file) !== raw)
-        throw Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25 / Backup verification failed");
-      return file;
-    }
-    async function load(p) {
-      const saved = await p.loadData() || {};
-      const s = migrate(saved, p.manifest.version);
-      if (Object.keys(saved).length && (saved.schema !== SCHEMA || saved.lastVersion !== p.manifest.version)) {
-        await backup(p, saved, "upgrade");
-        await p.saveData(s);
-      }
-      return s;
-    }
-    module2.exports = {
-      defaults,
-      migrate,
-      decode,
-      encode,
-      backup,
-      load,
-      validate,
-      validTriggers,
-      validPath
-    };
   }
 });
 
@@ -3839,23 +5412,79 @@ var require_manager = __commonJS({
       }
       more();
     }
+    function previewList(el, lines, review2 = false) {
+      const size = 60, many = lines.length > size;
+      let offset = 0, visible = lines, input, count, prev, next;
+      if (many) {
+        const controls = bar(el);
+        controls.addClass("ns-review-nav");
+        input = search(
+          controls,
+          review2 ? t2("\u7B5B\u9009\u9884\u89C8\uFF0C\u4E0D\u6539\u53D8\u5E94\u7528\u8303\u56F4", "Filter preview only") : t2("\u7B5B\u9009\u8DEF\u5F84", "Filter paths")
+        );
+        const nav = controls.createDiv({ cls: "ns-review-pages" });
+        const page = (n) => {
+          offset += n * size;
+          paint();
+        };
+        prev = button(
+          nav,
+          t2("\u4E0A\u4E00\u9875", "Previous"),
+          () => page(-1),
+          null,
+          "ns-link"
+        );
+        count = nav.createSpan({ attr: { "aria-live": "polite" } });
+        next = button(nav, t2("\u4E0B\u4E00\u9875", "Next"), () => page(1), null, "ns-link");
+        input.oninput = () => {
+          const q = input.value.trim().toLowerCase();
+          visible = q ? lines.filter((v) => v.toLowerCase().includes(q)) : lines;
+          offset = 0;
+          paint();
+        };
+      }
+      const list = el.createDiv({ cls: "ns-list ns-review-list" });
+      function paint() {
+        const end = Math.min(visible.length, offset + size);
+        list.empty();
+        if (many) {
+          prev.disabled = offset === 0;
+          next.disabled = end === visible.length;
+          count.setText(
+            (visible.length ? offset + 1 : 0) + "\u2013" + end + " / " + visible.length
+          );
+        }
+        if (!visible.length) help(list, t2("\u6682\u65E0\u5339\u914D\u9879", "Nothing to show"));
+        const fragment = el.ownerDocument.createDocumentFragment();
+        for (let i = offset; i < end; i++) {
+          const div = el.ownerDocument.createElement("div");
+          div.className = "ns-review-line";
+          div.textContent = visible[i];
+          fragment.append(div);
+        }
+        list.append(fragment);
+        list.scrollTop = 0;
+      }
+      paint();
+    }
     var Review = class extends Modal {
       constructor(p, title, desc, lines, label, apply, danger) {
         super(p.app);
         Object.assign(this, { caption: title, desc, lines, label, apply, danger });
       }
       onOpen() {
+        this.modalEl.addClass("ns-review-dialog");
         this.setTitle(this.caption);
         const el = this.contentEl;
         el.addClass("ns-settings");
         help(el, this.desc);
-        const list = el.createDiv({ cls: "ns-list" });
-        pages(
-          list,
-          this.lines,
-          (line) => list.createDiv({ cls: "ns-review-line", text: line })
-        );
+        previewList(el, this.lines, true);
         const msg = help(el, ""), row = bar(el);
+        row.addClass("ns-review-actions");
+        if (this.lines.length > 60)
+          row.createEl("small", {
+            text: t2("\u64CD\u4F5C\u8303\u56F4\u5171 ", "Applies to all ") + this.lines.length + t2(" \u9879", " items")
+          });
         const cancel = button(row, t2("\u53D6\u6D88", "Cancel"), () => this.close());
         const confirm = button(
           row,
@@ -3882,35 +5511,6 @@ var require_manager = __commonJS({
     }
     function draw(tab, el) {
       const s = tab.plugin.settings;
-      const options = [
-        ["default", t2("\u9ED8\u8BA4\u7B14\u8BB0", "Default")],
-        ["rules", t2("\u6765\u6E90\u89C4\u5219", "Sources")],
-        ["tags", t2("\u6279\u91CF\u6807\u7B7E", "Tags")]
-      ];
-      if (s.advanced) options.push(["local", t2("\u4E34\u65F6\u7D20\u6750", "Local")]);
-      if (!options.some(([id]) => id === tab.collection))
-        tab.collection = "default";
-      const nav = el.createDiv({ cls: "ns-advanced-nav" });
-      for (const [id, name] of options) {
-        const b = button(nav, name, () => {
-          tab.collection = id;
-          tab.show("source");
-        });
-        b.dataset.collection = id;
-        if (id === tab.collection) b.setAttribute("aria-current", "page");
-      }
-      if (tab.collection === "rules") {
-        drawRules(tab, el);
-        return;
-      }
-      if (tab.collection === "tags") {
-        drawTags(tab, el);
-        return;
-      }
-      if (tab.collection === "local") {
-        drawLocal(tab, el);
-        return;
-      }
       tab.drawSources(el);
       const entries = tab.plugin.index.entries.filter(
         (e) => e.source.path === s.source
@@ -4386,7 +5986,7 @@ var require_manager = __commonJS({
       const row = el.createDiv({ cls: "ns-advanced-intro" });
       const left = row.createDiv();
       left.createEl("strong", {
-        text: t2("\u8FB9\u7EC3\u4E60\uFF0C\u8FB9\u8BBE\u7F6E\u81EA\u5DF1\u7684\u6309\u952E", "Set up while you practice")
+        text: t2("\u4ECE\u4E00\u7BC7\u7D20\u6750\u7B14\u8BB0\u5F00\u59CB", "Start with one snippet note")
       });
       help(
         left,
@@ -4546,336 +6146,217 @@ var require_manager = __commonJS({
         "ns-link"
       );
     }
-    module2.exports = { draw, welcome, configPanel };
+    module2.exports = {
+      drawRules,
+      drawTags,
+      drawLocal,
+      review,
+      select,
+      search,
+      check,
+      pages,
+      draw,
+      welcome,
+      configPanel,
+      previewList
+    };
   }
 });
 
-// src/lessons.js
-var require_lessons = __commonJS({
-  "src/lessons.js"(exports2, module2) {
-    var matrix = "\\begin{pmatrix}$0\\end{pmatrix}";
-    function lessons(t2) {
-      const group = t2("\u96C6\u5408", "Sets"), child = t2("\u5173\u7CFB", "Relations");
-      const alias = t2("\u771F\u5B50\u96C6", "subset"), member = t2("\u5C5E\u4E8E", "member");
-      const shortcut = t2("\u3011", "]");
-      return [
-        {
-          title: t2("\u63D2\u5165\u4E00\u4E2A\u77E9\u9635", "Insert a matrix"),
-          detail: t2(
-            "\u5199\u63A8\u5BFC\u65F6\uFF0C\u53EA\u8BB0\u5F97\u77E9\u9635\u957F\u4EC0\u4E48\u6837\uFF1F\u8F93\u5165\u4E0B\u9762\u7684\u641C\u7D22\u8BCD\uFF0C\u770B\u4E00\u773C\u516C\u5F0F\u9884\u89C8\uFF0C\u518D\u6309\u56DE\u8F66\u3002",
-            "Writing a proof? Type the query below, check the formula preview, then press Enter."
-          ),
-          query: "//matrix",
-          check: ({ row }) => row.type === "entry" && row.body === matrix,
-          win: t2(
-            "\u77E9\u9635\u6E90\u7801\u5DF2\u7ECF\u63D2\u5165\u3002\u5149\u6807\u505C\u5728\u4E24\u4FA7\u62EC\u53F7\u4E4B\u95F4\uFF0C\u53EF\u4EE5\u76F4\u63A5\u586B\u5199\u3002",
-            "The LaTeX is in the editor. The cursor is inside the matrix, ready for its first entry."
-          )
-        },
-        {
-          title: t2("\u628A\u516C\u5F0F\u5B58\u4E0B\u6765", "Save a formula"),
-          detail: t2(
-            "\u628A\u771F\u5B50\u96C6\u7B26\u53F7\u5B58\u5230\u7B14\u8BB0\u5F00\u5934\u3002\u7AD6\u7EBF\u5DE6\u8FB9\u5199\u8981\u63D2\u5165\u7684\u539F\u6587\uFF0C\u53F3\u8FB9\u5199\u4E0B\u6B21\u60F3\u641C\u7684\u522B\u540D\u3002\u8F93\u5165\u540E\u9009\u62E9\u300C\u5B58\u5165\u7D20\u6750\u7B14\u8BB0\u300D\u3002",
-            "Save the proper-subset symbol at the top of the note. Put its LaTeX before the bar and a name you will remember after it. Choose \u201CSave to default note\u201D."
-          ),
-          query: "//\\subsetneq|" + alias,
-          check: ({ row }) => row.type === "add" && !row.path.length && row.term === "\\subsetneq" && row.alias === alias,
-          win: t2(
-            "\u516C\u5F0F\u5DF2\u5B58\u5165\u7EC3\u4E60\u7B14\u8BB0\u3002\u4E0B\u6B21\u641C\u300C\u771F\u5B50\u96C6\u300D\u5C31\u80FD\u63D2\u5165\u5B83\u3002",
-            "Saved. Next time, search for \u201Csubset\u201D to insert it."
-          )
-        },
-        {
-          title: t2("\u7ED9\u7D20\u6750\u5206\u7EC4", "Organize a group"),
-          detail: t2(
-            "\u628A\u300C\u5C5E\u4E8E\u300D\u653E\u5230\u300C\u96C6\u5408\u300D\u91CC\u7684\u300C\u5173\u7CFB\u300D\u5206\u7EC4\u3002\u659C\u6760\u5206\u5C42\uFF0C\u5173\u7CFB\u540E\u7684 |\u3011 \u7ED9\u8FD9\u4E2A\u5206\u7EC4\u53D6\u5FEB\u6377\u522B\u540D\u3002\u8F93\u5165\u540E\u9009\u62E9\u6536\u5F55\u3002",
-            "File the membership symbol in Sets \u2192 Relations. Slashes separate groups. The |] after Relations gives that group a shortcut. Enter the command and save."
-          ),
-          query: "//" + group + "/" + child + "|" + shortcut + "/\\in|" + member,
-          check: ({ row }) => row.type === "add" && row.path.join("/") === group + "/" + child && row.pathAliases[1] === shortcut && row.term === "\\in" && row.alias === member,
-          win: t2(
-            "\u5C55\u5F00\u4E0B\u65B9\u7684\u7EC3\u4E60\u7B14\u8BB0\uFF0C\u80FD\u770B\u5230\u4E24\u4E2A\u5C42\u7EA7\u7684\u6807\u9898\u3001\u5206\u7EC4\u522B\u540D\uFF0C\u4EE5\u53CA\u65B0\u7D20\u6750\u6240\u5728\u7684\u8868\u683C\u3002",
-            "Open the practice note below to see the nested headings, the group alias and the new table row."
-          )
-        },
-        {
-          title: t2("\u7528\u5206\u7EC4\u522B\u540D\u627E\u56DE\u6765", "Find it by its group alias"),
-          detail: t2(
-            "\u8FD9\u6B21\u53EA\u8F93\u5165\u5206\u7EC4\u7684\u5FEB\u6377\u522B\u540D\uFF0C\u5C31\u80FD\u770B\u5230\u521A\u6536\u5F55\u7684\u300C\u5C5E\u4E8E\u300D\u3002\u786E\u8BA4\u5019\u9009\uFF0C\u628A\u5B83\u63D2\u5165\u7EC3\u4E60\u533A\u3002",
-            "Open the group using just its shortcut. Select the membership symbol you just saved to insert it."
-          ),
-          query: "//" + shortcut,
-          check: ({ row, query }) => query === "//" + shortcut && row.type === "entry" && row.body === "\\in",
-          win: t2(
-            "\u8F93\u5165\u4E24\u4E2A\u659C\u6760\u548C\u4E00\u4E2A\u522B\u540D\uFF0C\u5C31\u53D6\u51FA\u4E86\u5B50\u5206\u7EC4\u91CC\u7684\u516C\u5F0F\u3002",
-            "You reached a nested formula with a single group alias."
-          )
-        },
-        {
-          title: t2("\u6362\u6210\u987A\u624B\u7684\u6309\u952E", "Try different keys"),
-          detail: t2(
-            "\u628A\u7EC3\u4E60\u89E6\u53D1\u7B26\u4ECE // \u6539\u6210 ;;\uFF0C\u786E\u8BA4\u952E\u9009\u300C\u4EC5\u7A7A\u683C\u300D\u3002\u7528\u65B0\u89E6\u53D1\u7B26\u641C\u7D22\u77E9\u9635\uFF0C\u518D\u6309\u7A7A\u683C\u63D2\u5165\u3002",
-            "Change the practice trigger from // to ;; and select Space only. Search for the matrix with the new trigger, then press Space to insert it."
-          ),
-          query: ";;matrix",
-          check: ({ row, query, key, settings }) => query === ";;matrix" && row.type === "entry" && row.body === matrix && settings.trigger === ";;" && settings.confirmKey === "space" && key === " ",
-          win: t2(
-            "\u7EC3\u4E60\u5B8C\u6210\u3002\u8981\u5728\u65E5\u5E38\u7B14\u8BB0\u91CC\u7528\u8FD9\u5957\u6309\u952E\uFF0C\u53EF\u5230 Note Snippets \u8BBE\u7F6E\u7684\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u4FEE\u6539\u3002",
-            "Practice complete. To use these keys in your notes, change them under Controls in Note Snippets settings."
-          )
+// src/slot-plan.js
+var require_slot_plan = __commonJS({
+  "src/slot-plan.js"(exports2, module2) {
+    var { keysFor, keyError, sourceIndex } = require_profiles();
+    var { t: t2 } = require_language();
+    function inventory(index, s) {
+      const rows = [];
+      for (const p of s.profiles) {
+        if (p.sort !== "fixed" || !p.slots?.some(Boolean)) continue;
+        const direct = keysFor(s, p).direct, wanted = new Set(p.slots), entries = /* @__PURE__ */ new Map();
+        for (const e of sourceIndex(index, [], p, s).entries)
+          if (wanted.has(e.key)) entries.set(e.key, entries.has(e.key) ? null : e);
+        p.slots.forEach((key, i) => {
+          if (!key) return;
+          const entry = entries.get(key), letter = direct[i] || "";
+          const name = entry ? [entry.alias, entry.body, entry.source.path].filter(Boolean).join(" \xB7 ") : entry === null ? t2("\u6709\u91CD\u590D\u9879", "Ambiguous") : p.source === "local" ? t2("\u4F9D\u8D56\u5F53\u524D\u7B14\u8BB0", "Note-specific") : t2("\u5F53\u524D\u6765\u6E90\u672A\u627E\u5230", "Unavailable in current scope");
+          rows.push({
+            id: p.id,
+            i,
+            key,
+            letter,
+            label: p.name + " \xB7 " + (letter || "#" + (i + 1)) + " \xB7 " + name,
+            missing: !letter || !entry && p.source !== "local"
+          });
+        });
+      }
+      return rows;
+    }
+    function applyBatch(s, changes) {
+      const next = { ...s, profiles: [...s.profiles] }, drafts = /* @__PURE__ */ new Map();
+      for (const [r] of changes) {
+        const pos = s.profiles.findIndex((p2) => p2.id === r.id), p = next.profiles[pos];
+        if (!p || p.sort !== "fixed" || p.slots?.[r.i] !== r.key || (keysFor(s, p).direct[r.i] || "") !== r.letter)
+          throw Error(t2("\u952E\u4F4D\u5DF2\u53D8\u52A8\uFF0C\u8BF7\u5237\u65B0", "Bindings changed. Refresh first."));
+        if (!drafts.has(r.id)) {
+          next.profiles[pos] = { ...p, slots: [...p.slots], keys: keysFor(s, p) };
+          drafts.set(r.id, next.profiles[pos]);
         }
-      ];
+        drafts.get(r.id).slots[r.i] = null;
+      }
+      const existing = ([r, k]) => k !== null && drafts.get(r.id).keys.direct.toLowerCase().includes(k.toLowerCase());
+      const ordered = [...changes].sort(
+        (a, b) => Number(existing(b)) - Number(existing(a))
+      );
+      for (const [r, target] of ordered) {
+        if (target === null) continue;
+        const p = drafts.get(r.id), k = target.toLowerCase();
+        if (!/^[a-z0-9]$/.test(k))
+          throw Error(t2("\u8BF7\u8F93\u5165\u4E00\u4E2A\u5B57\u6BCD\u6216\u6570\u5B57", "Use a letter or digit."));
+        let i = p.keys.direct.toLowerCase().indexOf(k);
+        if (i < 0) {
+          i = r.i;
+          if (i >= p.keys.direct.length || p.slots[i]) i = p.keys.direct.length;
+          if (p.slots[i]) throw Error(t2("\u76EE\u6807\u4F4D\u7F6E\u5DF2\u5360\u7528", "Occupied position"));
+          p.keys.direct = p.keys.direct.slice(0, i) + k + p.keys.direct.slice(i + 1);
+        }
+        if (keyError(p.keys) || p.slots[i])
+          throw Error(
+            t2("\u6309\u952E\u51B2\u7A81\u6216\u9762\u677F\u5DF2\u6EE1", "Key conflict or full panel") + " \xB7 " + p.name + " \xB7 " + k
+          );
+        p.slots[i] = r.key;
+      }
+      return next;
     }
-    function topics(t2) {
-      return [
+    module2.exports = { inventory, applyBatch };
+  }
+});
+
+// src/batch-slots.js
+var require_batch_slots = __commonJS({
+  "src/batch-slots.js"(exports2, module2) {
+    var { Setting, Notice: Notice2 } = require("obsidian");
+    var { t: t2 } = require_language();
+    var { button } = require_settings_view();
+    var { review, check, pages, search, select } = require_manager();
+    var { inventory, applyBatch } = require_slot_plan();
+    function render(tab, el) {
+      const p = tab.plugin;
+      new Setting(el).setName(t2("\u5728\u5019\u9009\u4E2D\u63D0\u4F9B\u7ED1\u952E", "Offer key binding in suggestions")).setDesc(
+        t2(
+          "Ctrl/\u2318 + Shift + B \u6253\u5F00\u7ED1\u952E\u3002\u5173\u95ED\u540E\u9690\u85CF\u5165\u53E3\u5E76\u505C\u7528\u8FD9\u4E2A\u5FEB\u6377\u952E\uFF0C\u5DF2\u7ED1\u952E\u4ECD\u53EF\u7528\u3002",
+          "Ctrl/\u2318 + Shift + B binds a key. Turning this off hides the action and disables its shortcut. Existing bindings still work."
+        )
+      ).addToggle(
+        (b) => b.setValue(p.settings.showBind === true).onChange((v) => tab.save("showBind", v))
+      );
+      const rows = inventory(p.index, p.settings);
+      if (!rows.length) {
+        el.createDiv({
+          cls: "ns-help",
+          text: t2("\u6682\u65E0\u5DF2\u7ED1\u952E\u7684\u7D20\u6750\u3002", "No bound snippets yet.")
+        });
+        return;
+      }
+      const tools = el.createDiv({ cls: "ns-tools" }), filter = search(
+        tools,
+        t2("\u67E5\u5185\u5BB9\u3001\u6765\u6E90\u6216\u6309\u952E", "Filter text, source or key")
+      );
+      const profiles2 = select(
+        tools,
         [
-          "local",
-          t2("\u53EA\u5728\u8FD9\u7BC7\u7B14\u8BB0\u91CC\u7528", "Keep it in this note"),
-          t2(
-            "\u5148\u4E34\u65F6\u6536\u5F55\uFF0C\u9700\u8981\u65F6\u518D\u8F6C\u6210\u901A\u7528\u7D20\u6750\u3002",
-            "Save locally, then promote a favorite."
-          ),
-          "bookmark"
+          ["", t2("\u5168\u90E8\u65B9\u6848", "All profiles")],
+          ...p.settings.profiles.filter((x) => rows.some((r) => r.id === x.id)).map((x) => [x.id, x.name])
         ],
-        [
-          "canvas",
-          t2("\u5728\u540C\u4E00\u767D\u677F\u8DE8\u5361\u7247\u53D6\u7528", "Reuse across a canvas"),
-          t2(
-            "\u5728\u5361\u7247 A \u6536\u5F55\uFF0C\u5728\u5361\u7247 B \u63D2\u5165\u3002",
-            "Save on card A and insert on card B."
-          ),
-          "panels-top-left"
-        ],
-        [
-          "rank",
-          t2("\u8BA9\u5E38\u7528\u7B26\u53F7\u6392\u5230\u524D\u9762", "Bring favorites forward"),
-          t2("\u5BF9\u6BD4\u667A\u80FD\u6392\u5E8F\u548C\u7B14\u8BB0\u539F\u5E8F\u3002", "Compare smart order with note order."),
-          "list-ordered"
-        ],
-        [
-          "pick",
-          t2("\u7528\u5B57\u6BCD\u952E\u9009\u4E0B\u4E00\u6761", "Navigate by letter"),
-          t2(
-            "\u5728\u641C\u7D22\u4E0E\u9009\u62E9\u4E4B\u95F4\u5207\u6362\uFF0C\u8BD5\u8BD5 A \u952E\u3002",
-            "Switch modes and use A to move down."
-          ),
-          "keyboard"
-        ],
-        [
-          "slots",
-          t2("\u4E3A\u7B26\u53F7\u56FA\u5B9A\u952E\u4F4D", "Pin a symbol to a key"),
-          t2(
-            "\u8BBE\u7F6E\u72EC\u7ACB\u5165\u53E3\uFF0C\u6309\u4E00\u4E2A\u5B57\u6BCD\u63D2\u5165 \u03B2\u3002",
-            "Use a separate trigger and a key for \u03B2."
-          ),
-          "layout-grid"
-        ],
-        [
-          "nest",
-          t2("\u5728\u79EF\u5206\u91CC\u586B\u5199\u5206\u5F0F", "Nest a fraction"),
-          t2(
-            "\u586B\u5B8C\u5206\u6BCD\uFF0C\u518D\u6309 Tab \u56DE\u5230\u79EF\u5206\u53D8\u91CF\u3002",
-            "Return to the integral after the denominator."
-          ),
-          "braces"
-        ]
-      ];
-    }
-    var integral = "\\int_0^1 $0\\,d$1";
-    var fraction = "\\frac{$0}{$1}";
-    function challenges(t2, id) {
-      const task = (title, detail, query, check, win, extra = {}) => ({
-        title,
-        detail,
-        query,
-        check,
-        win,
-        ...extra
+        "",
+        t2("\u65B9\u6848", "Profile")
+      );
+      const missing = check(tools, t2("\u4EC5\u5F85\u68C0\u67E5", "Needs review"));
+      const bar = el.createDiv({ cls: "ns-tools" }), marked = /* @__PURE__ */ new Set(), edited = /* @__PURE__ */ new Map();
+      let visible = [];
+      const selectAll = button(bar, t2("\u5168\u9009\u5339\u914D\u9879", "Select results"), () => {
+        for (const r of visible) marked.add(r);
+        paint();
       });
-      const inserted = (body) => (a) => a.row.type === "entry" && a.row.body === body;
-      const saved = ({ row }) => row.type === "add" && row.local && row.term === "\\theta" && row.alias === "th";
-      const local = id === "local";
-      if (local || id === "canvas")
-        return [
-          task(
-            local ? t2("\u6682\u5B58\u4E00\u4E2A\u89D2\u5EA6\u7B26\u53F7", "Save an angle symbol") : t2("\u5728\u5361\u7247 A \u6536\u5F55", "Save on card A"),
-            local ? t2(
-              "\u7EC3\u4E60\u4E2D //+ \u8868\u793A\u53EA\u5B58\u5230\u672C\u7BC7\u3002\u628A \u03B8 \u7684\u6E90\u7801\u6536\u4E3A th\uFF0C\u6309\u56DE\u8F66\u3002",
-              "Here //+ saves locally. Name the source for \u03B8 th and press Enter."
-            ) : t2(
-              "\u5728\u6A21\u62DF\u767D\u677F\u7684\u6587\u672C\u5361\u7247\u91CC\uFF0C\u7528 //+ \u6536\u5F55 \u03B8\uFF0C\u522B\u540D\u8BBE\u4E3A th\u3002",
-              "In a simulated text card, use //+ to save \u03B8 as th."
-            ),
-            "//+\\theta|th",
-            saved,
-            local ? t2(
-              "\u5DF2\u5B58\u5165\u7EC3\u4E60\u7B14\u8BB0\u7684\u672C\u7BC7\u7D20\u6750\u3002\u5B9E\u9645\u4F7F\u7528\u65F6\u4E5F\u53EF\u4EE5\u9009\u4E2D\u6587\u5B57\uFF0C\u53F3\u952E\u300C\u6536\u5F55\u5230\u672C\u7BC7\u300D\u3002",
-              "Saved locally. You can also right-click a selection and save to this note."
-            ) : t2(
-              "\u5DF2\u6536\u5F55\u5230\u6574\u5F20\u767D\u677F\u3002\u4E0B\u4E00\u6B65\u5207\u6362\u5230\u53E6\u4E00\u5F20\u5361\u7247\u3002",
-              "Saved on this board. Move to a different card next."
-            )
+      button(bar, t2("\u6E05\u7A7A\u9009\u62E9", "Deselect"), () => {
+        marked.clear();
+        paint();
+      });
+      const remove = button(bar, "", () => confirm(true), null, "mod-warning"), save = button(bar, "", () => confirm(false), null, "mod-cta");
+      el.createDiv({
+        cls: "ns-help",
+        text: t2(
+          "\u52FE\u9009\u7528\u4E8E\u89E3\u7ED1\u3002\u76F4\u63A5\u6539\u53F3\u4FA7\u6309\u952E\u53EF\u6279\u91CF\u6362\u952E\u6216\u4E92\u6362\u3002\u6570\u91CF\u5305\u542B\u7B5B\u9009\u9690\u85CF\u7684\u9879\u76EE\uFF0C\u63D0\u4EA4\u524D\u53EF\u6838\u5BF9\u6E05\u5355\u3002",
+          "Check to unbind. Edit keys to reassign or swap. Review includes filtered-out selections."
+        )
+      });
+      const list = el.createDiv();
+      function counts() {
+        remove.textContent = t2("\u89E3\u7ED1", "Unbind") + " (" + marked.size + ")";
+        remove.disabled = !marked.size;
+        save.textContent = t2("\u4FDD\u5B58\u6539\u952E", "Reassign") + " (" + edited.size + ")";
+        save.disabled = !edited.size;
+        selectAll.disabled = !visible.length;
+      }
+      function confirm(drop) {
+        const plan = drop ? [...marked].map((r) => [r, null]) : [...edited];
+        try {
+          applyBatch(p.settings, plan);
+        } catch (e) {
+          new Notice2(e.message);
+          return;
+        }
+        review(
+          p,
+          drop ? t2("\u786E\u8BA4\u89E3\u7ED1", "Review removal") : t2("\u786E\u8BA4\u6539\u952E", "Review key changes"),
+          t2(
+            "\u53EA\u66F4\u65B0\u952E\u4F4D\uFF0C\u4FDD\u7559\u7D20\u6750\u548C\u65B9\u6848\u3002",
+            "Snippets and profiles will be preserved."
           ),
-          task(
-            local ? t2("\u8F6C\u6210\u901A\u7528\u7D20\u6750", "Promote the snippet") : t2("\u5728\u5361\u7247 B \u53D6\u7528", "Insert on card B"),
-            local ? t2(
-              "\u641C th\uFF0C\u70B9\u51FB\u5019\u9009\u672B\u5C3E\u7684\u300C\u8F6C\u901A\u7528\u300D\u3002\u8FD9\u6B21\u5148\u522B\u6309\u56DE\u8F66\u3002",
-              "Search th. Click Promote at the end of the result instead of inserting it."
-            ) : t2(
-              "\u73B0\u5728\u662F\u540C\u4E00\u767D\u677F\u7684\u7B14\u8BB0\u5361\u7247\u3002\u641C th\uFF0C\u786E\u8BA4\u300C\u672C\u767D\u677F\u300D\u7684\u5019\u9009\u3002",
-              "In a Markdown card on the same board, search th and insert the Canvas result."
-            ),
-            "//th",
-            local ? (a) => a.action === "promote" && a.row.body === "\\theta" : (a) => inserted("\\theta")(a) && !!a.row.source.canvas,
-            local ? t2(
-              "\u5DF2\u8F6C\u5165\u901A\u7528\u7EC3\u4E60\u7B14\u8BB0\u3002\u672C\u7BC7\u526F\u672C\u5DF2\u79FB\u9664\u3002",
-              "Moved into the shared practice note and removed the local copy."
-            ) : t2(
-              "\u540C\u4E00\u767D\u677F\u7684\u5361\u7247\u5171\u4EAB\u8FD9\u6761\u7D20\u6750\u3002\u6362\u5230\u53E6\u4E00\u5F20\u767D\u677F\u5C31\u4E0D\u4F1A\u5E26\u8FC7\u53BB\u3002",
-              "Cards on this board share \u03B8. Other boards do not."
-            ),
-            { promote: local }
-          ),
-          ...local ? [
-            task(
-              t2("\u6362\u4E00\u7BC7\u7B14\u8BB0\u518D\u8BD5", "Try another note"),
-              t2(
-                "\u5DF2\u5207\u6362\u5230\u7EC3\u4E60\u7B14\u8BB0 B\u3002\u518D\u641C\u4E00\u6B21 th\uFF0C\u6309\u56DE\u8F66\u3002",
-                "In note B, search th again and press Enter."
-              ),
-              "//th",
-              (a) => inserted("\\theta")(a) && !a.row.entry.localId,
-              t2(
-                "\u73B0\u5728\u5176\u4ED6\u7B14\u8BB0\u4E5F\u80FD\u7528 \u03B8\u3002\u5B9E\u9645\u5FEB\u6377\u6536\u5F55\u53EF\u5728\u300C\u9AD8\u7EA7\u529F\u80FD \u2192 \u672C\u7BC7\u4E0E\u767D\u677F\u300D\u8BBE\u7F6E\u3002",
-                "\u03B8 now works across notes. Set your local trigger under Advanced \u2192 Local capture."
-              )
-            )
-          ] : []
-        ];
-      if (id === "rank")
-        return [
-          task(
-            t2("\u5148\u7528\u4E00\u6B21 \u03B3", "Use \u03B3 once"),
-            t2(
-              "\u539F\u987A\u5E8F\u4E3A \u03B1\u3001\u03B2\u3001\u03B3\u3002\u5148\u641C gamma \u5E76\u63D2\u5165\uFF0C\u7EC3\u4E60\u4F1A\u8BB0\u4E0B\u8FD9\u4E00\u6B21\u4F7F\u7528\u3002",
-              "The note lists \u03B1, \u03B2, \u03B3. Search gamma and insert it once."
-            ),
-            "//gamma",
-            inserted("\\gamma"),
-            t2(
-              "\u5DF2\u8BB0\u5F55\u4E00\u6B21\u63D2\u5165\u3002\u518D\u6253\u5F00\u641C\u7D22\uFF0C\u770B\u770B\u7B2C\u4E00\u6761\u53D8\u6210\u4E86\u4EC0\u4E48\u3002",
-              "One insertion recorded. Check which result now comes first."
-            )
-          ),
-          task(
-            t2("\u89C2\u5BDF\u987A\u5E8F\u53D8\u5316", "Compare the order"),
-            t2(
-              "\u53EA\u8F93\u5165 //\u3002\u8BD5\u7740\u5207\u6362\u6392\u5E8F\uFF0C\u6700\u540E\u7528\u667A\u80FD\u6392\u5E8F\u786E\u8BA4\u7B2C\u4E00\u6761 \u03B3\u3002",
-              "Type // alone. Compare both orders, then accept \u03B3 first in Smart order."
-            ),
-            "//",
-            (a) => a.query === "//" && a.sort === "smart" && a.selected === 0 && inserted("\\gamma")(a),
-            t2(
-              "\u667A\u80FD\u6392\u5E8F\u4F1A\u53C2\u8003\u672C\u7BC7\u4F7F\u7528\u8BB0\u5F55\u3002\u7CBE\u786E\u522B\u540D\u4ECD\u4F18\u5148\u3002\u53EF\u5728\u300C\u89E6\u53D1\u65B9\u6848 \u2192 \u65E5\u5E38\u641C\u7D22\u300D\u8C03\u6574\u3002",
-              "Smart order uses this note\u2019s history. Exact aliases still win. Change it under Profiles \u2192 Search."
-            ),
-            { compare: true }
-          )
-        ];
-      if (id === "pick")
-        return [
-          task(
-            t2("\u7528\u5B57\u6BCD\u952E\u9009\u4E2D \u03B2", "Move to \u03B2 with a letter"),
-            t2(
-              "\u8F93\u5165 //\uFF0C\u6309 Tab \u8FDB\u5165\u9009\u62E9\u6A21\u5F0F\uFF0C\u518D\u6309\u4E0B\u65B9\u9009\u5B9A\u7684\u5B57\u6BCD\u79FB\u52A8\u5230 \u03B2\uFF0C\u56DE\u8F66\u63D2\u5165\u3002",
-              "Type //, press Tab to select, use the chosen letter to move down, then press Enter to insert \u03B2."
-            ),
-            "//",
-            (a) => a.moved && a.pick && inserted("\\beta")(a),
-            t2(
-              "\u9009\u5B9A\u7684\u5B57\u6BCD\u53EA\u5728\u9009\u62E9\u6A21\u5F0F\u91CC\u79FB\u52A8\u5019\u9009\u3002\u6309\u952E\u53EF\u5728\u300C\u9AD8\u7EA7\u529F\u80FD \u2192 \u6309\u952E\u4E0E\u6392\u5E8F\u8BB0\u5F55\u300D\u81EA\u5B9A\u4E49\u3002",
-              "The chosen letter navigates in selection mode. Customize it under Advanced \u2192 Keys and usage."
-            ),
-            {}
-          ),
-          task(
-            t2("\u8BA9\u5B57\u6BCD\u6062\u590D\u8F93\u5165", "Type the letter again"),
-            t2(
-              "\u8FD9\u6B21\u76F4\u63A5\u8F93\u5165 //alpha\u3002\u7559\u5728\u641C\u7D22\u6A21\u5F0F\uFF0C\u5B57\u6BCD\u4F1A\u6B63\u5E38\u8F93\u5165\u3002",
-              "Type //alpha directly. In search mode letters work normally."
-            ),
-            "//alpha",
-            (a) => a.query === "//alpha" && !a.pick && inserted("\\alpha")(a),
-            t2(
-              "\u73B0\u5728\u4F60\u53EF\u4EE5\u6309 Tab \u5728\u8F93\u5165\u6587\u5B57\u4E0E\u64CD\u4F5C\u5019\u9009\u4E4B\u95F4\u5207\u6362\u3002",
-              "Tab switches between typing and selecting."
-            )
-          )
-        ];
-      if (id === "slots")
-        return [
-          task(
-            t2("\u7ED9 \u03B2 \u9009\u4E00\u4E2A\u4F4D\u7F6E", "Choose a key for \u03B2"),
-            t2(
-              "\u70B9\u4E00\u4E2A\u952E\u4F4D\u7ED1\u5B9A \u03B2\u3002\u518D\u8F93\u5165 @@ \u6253\u5F00\u72EC\u7ACB\u9762\u677F\uFF0C\u6309\u521A\u624D\u7ED1\u5B9A\u7684\u5B57\u6BCD\u3002",
-              "Assign \u03B2 to a key below. Type @@ to open its own panel, then press the letter."
-            ),
-            "@@",
-            (a) => a.profile === "symbols" && a.key?.toLowerCase() === a.binding && inserted("\\beta")(a),
-            t2(
-              "\u56FA\u5B9A\u952E\u4F4D\u4E0D\u968F\u6392\u5E8F\u53D8\u5316\u3002\u7528\u300C\u89E6\u53D1\u65B9\u6848 \u2192 \u6570\u5B66\u7B26\u53F7\u9762\u677F\u300D\u8BBE\u7F6E\u81EA\u5DF1\u7684\u5165\u53E3\u548C\u5206\u7EC4\u3002",
-              "The key stays fixed. Set up your own trigger and group under Profiles \u2192 Symbols."
-            ),
-            { slots: true }
-          )
-        ];
-      if (id === "nest")
-        return [
-          task(
-            t2("\u63D2\u5165\u5916\u5C42\u79EF\u5206", "Insert the integral"),
-            t2(
-              "\u63D2\u5165\u79EF\u5206\u6A21\u677F\u3002\u7B2C\u4E00\u4E2A\u7A7A\u7559\u7ED9\u88AB\u79EF\u51FD\u6570\uFF0C\u7B2C\u4E8C\u4E2A\u7A7A\u7559\u7ED9\u79EF\u5206\u53D8\u91CF\u3002",
-              "Insert the integral. Its two fields are for the integrand and variable."
-            ),
-            "//int",
-            inserted(integral),
-            t2(
-              "\u5149\u6807\u5DF2\u5728\u88AB\u79EF\u51FD\u6570\u7684\u4F4D\u7F6E\u3002\u4E0B\u4E00\u6B65\u5728\u8FD9\u91CC\u518D\u63D2\u5165\u4E00\u4E2A\u5206\u5F0F\u3002",
-              "The caret is ready for a fraction inside the integral."
-            )
-          ),
-          task(
-            t2("\u5728\u5149\u6807\u5904\u63D2\u5165\u5206\u5F0F", "Insert a fraction inside"),
-            t2(
-              "\u76F4\u63A5\u8F93\u5165 //frac \u5E76\u786E\u8BA4\uFF0C\u4FDD\u7559\u5DF2\u6709\u7684\u79EF\u5206\u3002",
-              "Type //frac here and accept it, keeping the integral."
-            ),
-            "//frac",
-            (a) => inserted(fraction)(a) && a.text === "\\int_0^1 \\frac{}{}\\,d",
-            t2(
-              "\u73B0\u5728\u5149\u6807\u5728\u5206\u5B50\u3002\u4E0B\u4E00\u6B65\u8BD5\u8BD5\u586B\u5B8C\u5206\u6BCD\u56DE\u5230\u5916\u5C42\u3002",
-              "The caret is in the numerator. Fill both fields next."
-            ),
-            { keep: true }
-          ),
-          task(
-            t2("\u586B\u5B8C\u5206\u5F0F\uFF0C\u56DE\u5230\u79EF\u5206", "Return to the outer field"),
-            t2(
-              "\u4F9D\u6B21\u8F93\u5165 1\u3001Tab\u30012\u3001Tab\u3001x\u3002\u7B2C\u4E8C\u6B21 Tab \u4F1A\u8DF3\u5230\u5916\u5C42\u7684\u79EF\u5206\u53D8\u91CF\u3002",
-              "Type 1, Tab, 2, Tab, x. The second Tab returns to the outer variable."
-            ),
-            "1 \u2192 Tab \u2192 2 \u2192 Tab \u2192 x",
-            (a) => a.text === "\\int_0^1 \\frac{1}{2}\\,dx" && a.tabs >= 2,
-            t2(
-              "\u79EF\u5206\u5DF2\u586B\u597D\u3002Shift + Tab \u8FD8\u80FD\u56DE\u5230\u4E4B\u524D\u7684\u586B\u5199\u4F4D\u7F6E\u3002",
-              "Complete. Shift + Tab moves back through previous fields."
-            ),
-            { keep: true, typing: true, keys: ["1", "Tab", "2", "Tab", "x"] }
-          )
-        ];
-      return [];
+          plan.map(([r, k]) => (k ? r.letter + " \u2192 " + k + " \xB7 " : "") + r.label),
+          t2("\u5E94\u7528", "Apply") + " (" + plan.length + ")",
+          async () => {
+            await p.replaceConfig(applyBatch(p.settings, plan));
+            tab.display();
+          },
+          drop
+        );
+      }
+      function paint() {
+        visible = rows.filter(
+          (r) => (!profiles2.value || profiles2.value === r.id) && (!missing.checked || r.missing) && r.label.toLowerCase().includes(filter.value.toLowerCase())
+        );
+        pages(list, visible, (r) => {
+          const line = list.createDiv({ cls: "ns-binding-line" });
+          const box = check(
+            line,
+            (r.missing ? "\u26A0 " : "") + r.label.slice(0, 160),
+            marked.has(r)
+          );
+          box.title = r.label;
+          box.onchange = () => {
+            box.checked ? marked.add(r) : marked.delete(r);
+            counts();
+          };
+          const input = line.createEl("input", {
+            attr: {
+              type: "text",
+              maxlength: "1",
+              "aria-label": t2("\u65B0\u952E\u4F4D ", "New key ") + r.label.slice(0, 80)
+            }
+          });
+          input.value = edited.get(r) ?? r.letter;
+          input.oninput = () => {
+            if (input.value === r.letter) edited.delete(r);
+            else edited.set(r, input.value);
+            counts();
+          };
+        });
+        counts();
+      }
+      filter.oninput = profiles2.onchange = missing.onchange = paint;
+      paint();
     }
-    module2.exports = { matrix, lessons, topics, challenges, integral, fraction };
+    module2.exports = { render };
   }
 });
 
@@ -4889,8 +6370,15 @@ var require_settings = __commonJS({
       Notice: Notice2,
       normalizePath
     } = require("obsidian");
-    var { Platform } = require("obsidian");
-    var { label, listCommands, openHotkeys } = require_hotkeys();
+    var { shortcutButton } = require_hotkeys();
+    var { enabled: enabled2, toggleModule, changeBase } = require_features();
+    var triggerCommands = {
+      trigger: "search-snippets",
+      browseTrigger: "browse-snippet-headings",
+      hereTrigger: "profile-nsHere",
+      locationTrigger: "profile-nsLocation",
+      vaultTrigger: "profile-nsVault"
+    };
     var { shell, home, section, button, keys, icon } = require_settings_view();
     var { language: language2, t: t2 } = require_language();
     var exampleZh = require__();
@@ -4934,6 +6422,8 @@ var require_settings = __commonJS({
           this.drawGuide();
           this.sourceInfo();
         }
+        if (this.page === "advanced" && this.summary?.isConnected)
+          this.sourceInfo();
         if (this.page === "typing") this.keyHints();
       }
       async createSample() {
@@ -4967,7 +6457,7 @@ var require_settings = __commonJS({
         const setting = new Setting(this.pane).setName(name).setDesc(description);
         setting.settingEl.dataset.option = key;
         setting.addText((input) => {
-          if (key === "trigger" || key === "browseTrigger")
+          if (key === "trigger" || key.endsWith("Trigger"))
             input.setPlaceholder(t2("\u7559\u7A7A\u4EC5\u7528\u547D\u4EE4", "Command only"));
           input.setValue(this.plugin.settings[key]);
           input.inputEl.addEventListener("change", async () => {
@@ -4980,9 +6470,26 @@ var require_settings = __commonJS({
             }
             const normalized = key === "sourceTag" && value ? "#" + value.replace(/^#/, "") : value;
             input.setValue(normalized);
+            if (key === "trigger" && normalized !== this.plugin.settings.trigger) {
+              const next = changeBase(this.plugin.settings, normalized);
+              try {
+                await this.plugin.replaceConfig(next);
+                const linked = this.containerEl.querySelector(
+                  '[data-option="browseTrigger"] input'
+                );
+                if (linked) linked.value = next.browseTrigger;
+                this.keyHints();
+              } catch (e) {
+                new Notice2(e.message);
+                input.setValue(this.plugin.settings.trigger);
+              }
+              return;
+            }
             await this.save(key, normalized);
           });
         });
+        if (triggerCommands[key])
+          shortcutButton(this.plugin, setting, triggerCommands[key]);
       }
       show(id) {
         this.page = id;
@@ -5008,6 +6515,12 @@ var require_settings = __commonJS({
       sourceInfo() {
         const p = this.plugin;
         this.summary.empty();
+        if (this.page === "source") {
+          this.summary.createSpan({
+            text: p.settings.source ? p.index.entries.filter((e) => e.source.path === p.settings.source).length + t2(" \u6761\u7D20\u6750", " snippets") : t2("\u5C1A\u672A\u9009\u62E9\u9ED8\u8BA4\u7B14\u8BB0", "No default note")
+          });
+          return;
+        }
         const n = p.sources.size;
         this.summary.createSpan({
           text: t2("\u5DF2\u8FDE\u63A5 ", "Connected ") + n + t2(" \u7BC7\u7B14\u8BB0\uFF0C\u5171 ", " notes with ") + p.index.entries.length + t2(" \u6761\u901A\u7528\u7D20\u6750", " snippets")
@@ -5015,14 +6528,25 @@ var require_settings = __commonJS({
         if (n) {
           const list = this.summary.createEl("details", { cls: "ns-sources-list" });
           list.createEl("summary", { text: t2("\u67E5\u770B\u7B14\u8BB0", "View sources") });
-          for (const f of p.sources.keys()) list.createEl("div", { text: f.path });
+          list.addEventListener(
+            "toggle",
+            () => {
+              if (!list.open) return;
+              const holder = list.createDiv();
+              manager.previewList(
+                holder,
+                Array.from(p.sources.keys(), (f) => f.path)
+              );
+            },
+            { once: true }
+          );
         }
       }
       drawSources(el) {
         const p = this.plugin;
         section(
           el,
-          t2("\u901A\u7528\u7D20\u6750", "Shared snippets"),
+          t2("\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0", "Default note"),
           t2("\u5728\u6240\u6709\u7B14\u8BB0\u4E2D\u90FD\u80FD\u8C03\u7528", "Available across this vault")
         );
         this.summary = el.createDiv({ cls: "ns-source-summary" });
@@ -5116,66 +6640,6 @@ var require_settings = __commonJS({
         ]);
         hint(t2("\u6D4F\u89C8", "Browse"), [...action(s.browseTrigger), "\u2193", accept]);
       }
-      drawHotkeys(el) {
-        const p = this.plugin, rows = listCommands(p);
-        const count = rows.filter((r) => r.bindings?.length).length;
-        const head = section(
-          el,
-          t2("\u5FEB\u6377\u952E", "Hotkeys"),
-          rows.every((r) => r.bindings !== null) ? t2("\u5DF2\u8BBE\u7F6E ", "Assigned ") + count + " / " + rows.length : ""
-        );
-        head.addClass("ns-hotkey-title");
-        el.createDiv({
-          cls: "ns-help",
-          text: t2(
-            "\u70B9\u51FB\u547D\u4EE4\uFF0C\u5728 Obsidian \u5FEB\u6377\u952E\u8BBE\u7F6E\u4E2D\u6DFB\u52A0\u6216\u4FEE\u6539\u3002",
-            "Select a command to edit its hotkeys in Obsidian."
-          )
-        });
-        const list = el.createDiv({ cls: "ns-hotkeys" });
-        for (const row of rows) {
-          const name = t2(row.zh, row.en);
-          const b = button(
-            list,
-            "",
-            () => {
-              try {
-                if (openHotkeys(p, row.command)) return;
-              } catch {
-              }
-              new Notice2(
-                t2(
-                  "\u8BF7\u5728\u300C\u8BBE\u7F6E \u2192 \u5FEB\u6377\u952E\u300D\u641C\u7D22 ",
-                  "In Settings \u2192 Hotkeys, search for "
-                ) + p.manifest.name + ": " + name
-              );
-            },
-            "",
-            "ns-hotkey-row"
-          );
-          b.dataset.command = row.command;
-          const info = b.createSpan({ cls: "ns-command" });
-          info.createSpan({ text: name });
-          if (row.advanced || row.disabled)
-            info.createEl("small", {
-              text: row.advanced ? t2("\u9700\u542F\u7528\u9AD8\u7EA7\u529F\u80FD", "Requires Advanced") : t2("\u65B9\u6848\u5DF2\u505C\u7528", "Profile disabled")
-            });
-          b.disabled = !!row.disabled;
-          const value = b.createSpan({ cls: "ns-bindings" });
-          if (row.bindings?.length)
-            keys(
-              value,
-              row.bindings.map(
-                (k) => label(k, Platform?.isMacOS || Platform?.isIosApp)
-              )
-            );
-          else
-            value.createSpan({
-              text: row.bindings === null ? t2("\u65E0\u6CD5\u8BFB\u53D6", "Unavailable") : t2("\u672A\u8BBE\u7F6E", "Unassigned")
-            });
-          if (!row.disabled) icon(b, "chevron-right");
-        }
-      }
       drawTyping(el) {
         const p = this.plugin;
         section(el, t2("\u6253\u5F00\u5019\u9009", "Open suggestions"));
@@ -5191,21 +6655,21 @@ var require_settings = __commonJS({
         );
         const dual = new Setting(el).setName(t2("\u4E2D\u82F1\u6587\u6807\u70B9\u5747\u53EF\u89E6\u53D1", "Match Chinese and English triggers")).setDesc(
           t2(
-            "\u4F8B\u5982 ;;\u3001\uFF1B\uFF1B \u6216 ;\uFF1B \u90FD\u80FD\u6253\u5F00\u540C\u4E00\u83DC\u5355\u3002\u9002\u7528\u4E8E\u641C\u7D22\u3001\u5206\u7EC4\u3001\u672C\u7BC7\u6536\u5F55\u548C\u81EA\u5B9A\u4E49\u65B9\u6848\uFF0C\u4EC5\u5339\u914D\u89E6\u53D1\u7B26\u3002",
-            "For example, ;;, \uFF1B\uFF1B and ;\uFF1B open the same menu. Applies to search, groups, local capture and profiles. Only the trigger is matched."
+            "\u4F8B\u5982 ;;\u3001\uFF1B\uFF1B \u6216 ;\uFF1B \u90FD\u80FD\u6253\u5F00\u540C\u4E00\u83DC\u5355\u3002\u53EA\u5339\u914D\u89E6\u53D1\u5B57\u7B26\uFF0C\u4FDD\u7559\u7D20\u6750\u539F\u6587\u3002",
+            "For example, ;;, \uFF1B\uFF1B and ;\uFF1B open the same menu. Only the trigger is matched."
           )
         ).addToggle(
-          (b) => b.setValue(!!p.settings.dualTriggers).onChange(async (enabled) => {
+          (b) => b.setValue(!!p.settings.dualTriggers).onChange(async (enabled3) => {
             try {
-              if (enabled)
+              if (enabled3)
                 validTriggers(
                   { ...p.settings, dualTriggers: true },
                   p.otherSettings()
                 );
-              await this.save("dualTriggers", enabled);
+              await this.save("dualTriggers", enabled3);
             } catch (e) {
-              p.settings.dualTriggers = !enabled;
-              b.setValue(!enabled);
+              p.settings.dualTriggers = !enabled3;
+              b.setValue(!enabled3);
               new Notice2(e.message);
             }
           })
@@ -5215,8 +6679,8 @@ var require_settings = __commonJS({
           "trigger",
           t2("\u641C\u7D22\u7D20\u6750", "Search trigger"),
           t2(
-            "\u63A5\u7740\u8F93\u5165\u539F\u6587\u6216\u522B\u540D\u3002\u7559\u7A7A\u53EF\u5355\u72EC\u5173\u95ED\u6B64\u5B57\u7B26\u5165\u53E3\u3002",
-            "Follow with text or an alias. Leave blank to use only a command or hotkey."
+            "\u8F93\u5165\u539F\u6587\u6216\u522B\u540D\u3002\u6539\u52A8\u65F6\u9ED8\u8BA4\u5165\u53E3\u4F1A\u8DDF\u968F\uFF0C\u5DF2\u81EA\u5B9A\u4E49\u7684\u5165\u53E3\u4FDD\u6301\u539F\u6837\u3002\u7559\u7A7A\u4EC5\u5173\u95ED\u6B64\u9879\u3002",
+            "Search by text or alias. Stock triggers follow changes. Custom triggers stay fixed. Blank disables this trigger only."
           ),
           (v) => this.triggerError("trigger", v)
         );
@@ -5241,7 +6705,6 @@ var require_settings = __commonJS({
             "Use a non-empty separator without spaces or slashes."
           ) : ""
         );
-        this.drawHotkeys(el);
         section(el, t2("\u786E\u8BA4\u4E0E\u7F16\u8F91", "Insert and edit"));
         new Setting(el).setName(t2("\u5019\u9009\u786E\u8BA4\u952E", "Accept suggestion")).setDesc(
           t2(
@@ -5262,7 +6725,7 @@ var require_settings = __commonJS({
         new Setting(el).setName(t2("\u70B9\u51FB\u5220\u9664\u524D\u786E\u8BA4", "Confirm snippet deletion")).setDesc(
           t2(
             "\u9996\u6B21\u70B9\u51FB\u9009\u4E2D\u5220\u9664\uFF0C\u518D\u70B9\u4E00\u6B21\u6216\u6309 Enter \u786E\u8BA4\u3002Esc \u53D6\u6D88\u3002",
-            "Right selects Delete. Enter confirms once; Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms."
+            "Press Right twice to select Delete. Enter confirms. Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms."
           )
         ).addToggle(
           (b) => b.setValue(p.settings.confirmDelete).onChange((v) => this.save("confirmDelete", v))
@@ -5271,8 +6734,23 @@ var require_settings = __commonJS({
         more.createEl("summary", {
           text: t2("\u5019\u9009\u6309\u952E\u4E0E\u5360\u4F4D\u7B26\u901F\u67E5", "Selection keys and fields")
         });
-        for (const [label2, action] of [
-          ["\u2192  Enter", t2("\u5220\u9664\u9009\u4E2D\u7684\u7D20\u6750", "Delete selected snippet")],
+        for (const [label, action] of [
+          ["\u2192  Enter", t2("\u7F16\u8F91\u9009\u4E2D\u7684\u53EF\u5199\u7D20\u6750", "Edit writable item")],
+          ["\u2192  \u2192  Enter", t2("\u5220\u9664\u9009\u4E2D\u7684\u53EF\u5199\u7D20\u6750", "Delete writable item")],
+          [
+            "\u2190 / Alt + \u2191",
+            t2(
+              "\u8FD4\u56DE\u4E0A\u4E00\u7EA7\uFF0C\u4FDD\u7559\u539F\u6765\u7684\u67E5\u8BE2\u548C\u9009\u62E9",
+              "Back to the previous search and selection"
+            )
+          ],
+          [
+            "Ctrl + Shift + E",
+            t2(
+              "\u7F16\u8F91\u5F53\u524D\u7D20\u6750\uFF0CCtrl/\u2318 + Enter \u4FDD\u5B58",
+              "Edit item. Ctrl/\u2318 + Enter saves"
+            )
+          ],
           [
             "Tab",
             t2(
@@ -5283,9 +6761,9 @@ var require_settings = __commonJS({
           ["Shift + Tab", t2("\u56DE\u5230\u4E0A\u4E00\u5904", "Previous field")],
           ["Esc", t2("\u53D6\u6D88\u5F53\u524D\u641C\u7D22", "Cancel search")]
         ]) {
-          if (!label2) continue;
+          if (!label) continue;
           const line = more.createDiv({ cls: "ns-short" });
-          keys(line, [label2]);
+          keys(line, [label]);
           line.createSpan({ text: action });
         }
       }
@@ -5299,8 +6777,8 @@ var require_settings = __commonJS({
         intro.createDiv({
           cls: "ns-help",
           text: t2(
-            "\u516D\u9879\u72EC\u7ACB\u7EC3\u4E60\u3002\u9009\u62E9\u300C\u5E94\u7528\u300D\u624D\u4F1A\u4FEE\u6539\u6309\u952E\u4E0E\u65B9\u6848\uFF0C\u53EF\u968F\u65F6\u8DF3\u8FC7\u3002",
-            "Six lessons. Only Apply changes your preferences."
+            "\u6309\u9700\u542F\u7528\u4E0B\u65B9\u6A21\u5757\u3002\u5173\u95ED\u540E\u4FDD\u7559\u8BBE\u7F6E\u548C\u7D20\u6750\u3002\u7EC3\u4E60\u4F7F\u7528\u72EC\u7ACB\u793A\u4F8B\u3002",
+            "Enable modules independently. Turning one off keeps its settings and snippets. Practice uses samples."
           )
         });
         button(
@@ -5310,54 +6788,166 @@ var require_settings = __commonJS({
           "play",
           "mod-cta"
         );
-        new Setting(el).setName(t2("\u542F\u7528\u9AD8\u7EA7\u529F\u80FD", "Enable advanced features")).setDesc(
-          t2(
-            "\u542F\u7528\u672C\u7BC7\u548C\u767D\u677F\u6536\u5F55\u3001\u667A\u80FD\u6392\u5E8F\u3001\u9009\u62E9\u6A21\u5F0F\u4E0E\u89E6\u53D1\u65B9\u6848\u3002\u5173\u95ED\u540E\u4FDD\u7559\u7D20\u6750\u3001\u65B9\u6848\u4E0E\u5386\u53F2\u3002",
-            "Enable local capture, smart order, selection mode and profiles. Turning this off keeps your data."
-          )
-        ).addToggle(
-          (b) => b.setValue(p.settings.advanced).onChange(async (v) => {
-            const first = v && !p.settings.progress.advancedOffered;
-            if (first) p.settings.progress.advancedOffered = true;
-            await this.save("advanced", v);
-            p.bindCommands();
-            this.display();
-            if (first) p.openPractice("advanced");
+        const nav = (field, items) => {
+          const current2 = this[field] || items[0][0], row = el.createDiv({ cls: "ns-advanced-nav" });
+          if (field !== "sub") row.addClass("ns-secondary-nav");
+          for (const [id, label] of items) {
+            const b = button(row, label, () => {
+              this[field] = id;
+              this.display();
+              this.containerEl.querySelector('[data-sub="' + id + '"]')?.focus({ preventScroll: true });
+            });
+            b.dataset.sub = id;
+            if (id === current2) b.setAttribute("aria-current", "page");
+          }
+          return current2;
+        };
+        const current = nav("sub", [
+          ["profiles", t2("\u81EA\u5B9A\u4E49\u641C\u7D22", "Custom search")],
+          ["local", t2("\u4E34\u65F6\u7D20\u6750", "Local snippets")],
+          ["multi", t2("\u591A\u7B14\u8BB0\u641C\u7D22", "Multiple notes")]
+        ]);
+        const [key, name, desc, lesson] = {
+          profiles: [
+            "custom",
+            t2("\u542F\u7528\u81EA\u5B9A\u4E49\u641C\u7D22", "Enable custom search"),
+            t2(
+              "\u8C03\u6574\u5019\u9009\u6392\u5E8F\u3001\u5B57\u6BCD\u9009\u62E9\u548C\u56FA\u5B9A\u952E\u4F4D\u3002",
+              "Customize ranking, selection keys and bindings."
+            ),
+            "rank"
+          ],
+          local: [
+            "local",
+            t2("\u542F\u7528\u4E34\u65F6\u7D20\u6750", "Enable local snippets"),
+            t2(
+              "\u7528\u540C\u4E00\u4E2A\u5165\u53E3\u641C\u7D22\u548C\u6536\u5F55\uFF0C\u8303\u56F4\u9650\u4E8E\u5F53\u524D\u7B14\u8BB0\u6216\u6574\u5F20\u767D\u677F\u3002",
+              "Search and save within one note or canvas."
+            ),
+            "local"
+          ],
+          multi: [
+            "multi",
+            t2("\u542F\u7528\u591A\u7B14\u8BB0\u641C\u7D22", "Enable multiple notes"),
+            t2(
+              "\u6309\u8DEF\u5F84\u6216\u522B\u540D\u9501\u5B9A\u6765\u6E90\u3002\u5173\u95ED\u65F6\u53EA\u7D22\u5F15\u9ED8\u8BA4\u7B14\u8BB0\u3002",
+              "Choose sources by path or alias. Off indexes only the default note."
+            ),
+            "routes"
+          ]
+        }[current];
+        new Setting(el).setName(name).setDesc(desc).addToggle(
+          (b) => b.setValue(enabled2(p.settings, key)).onChange(async (v) => {
+            const next = toggleModule(p.settings, key, v), first = v && !next.progress.offered?.[key];
+            if (first)
+              next.progress = {
+                ...next.progress,
+                offered: { ...next.progress.offered, [key]: true }
+              };
+            try {
+              await p.replaceConfig(next);
+              this.display();
+              if (first) p.openPractice("advanced", lesson);
+            } catch (e) {
+              new Notice2(e.message);
+              this.display();
+            }
           })
         );
-        if (!p.settings.advanced) {
-          for (const [id, title, desc] of require_lessons().topics(t2)) {
-            const b = button(
-              el,
-              "",
-              () => p.openPractice("advanced", id),
-              "play",
-              "ns-topic-link"
-            );
-            const info = b.createSpan();
-            info.createEl("strong", { text: title });
-            info.createDiv({ cls: "ns-help", text: desc });
-          }
+        if (!enabled2(p.settings, key)) {
+          button(
+            el,
+            t2("\u5148\u7528\u793A\u4F8B\u7EC3\u4E60", "Try a sample"),
+            () => p.openPractice("advanced", lesson),
+            "play",
+            "ns-link"
+          );
           return;
         }
-        const sections = [
-          [t2("\u89E6\u53D1\u65B9\u6848", "Profiles"), "profiles"],
-          [t2("\u672C\u7BC7\u4E0E\u767D\u677F", "Local capture"), "local"],
-          [t2("\u6309\u952E\u4E0E\u6392\u5E8F\u8BB0\u5F55", "Keys and usage"), "keys"]
-        ];
-        const nav = el.createDiv({ cls: "ns-advanced-nav" });
-        const current = this.sub || "profiles";
-        for (const [caption, id] of sections) {
-          const b = button(nav, caption, () => {
-            this.sub = id;
-            this.display();
-          });
-          b.dataset.sub = id;
-          if (current === id) b.setAttribute("aria-current", "page");
+        if (current === "profiles") {
+          const part = nav("customTab", [
+            ["plans", t2("\u89E6\u53D1\u65B9\u6848", "Profiles")],
+            ["keys", t2("\u9009\u62E9\u4E0E\u6392\u5E8F", "Keys and ranking")],
+            ["bindings", t2("\u7ED1\u952E\u7BA1\u7406", "Key bindings")]
+          ]);
+          if (part === "bindings") return require_batch_slots().render(this, el);
+          if (part === "keys") {
+            new Setting(el).setName(t2("\u663E\u793A\u5019\u9009\u64CD\u4F5C\u63D0\u793A", "Show keyboard hints")).setDesc(
+              t2(
+                "\u9690\u85CF\u64CD\u4F5C\u8BF4\u660E\uFF0C\u4FDD\u7559\u53EF\u70B9\u51FB\u7684\u6309\u94AE\u3002",
+                "Hide explanatory hints while keeping controls."
+              )
+            ).addToggle(
+              (b) => b.setValue(p.settings.showHints !== false).onChange((v) => this.save("showHints", v))
+            );
+            return require_profile_ui().usageSettings(this, el);
+          }
+          return profileSettings(this, el);
         }
-        if (current === "profiles") return profileSettings(this, el);
-        if (current === "keys")
-          return require_profile_ui().usageSettings(this, el);
+        if (current === "multi") {
+          this.textField(
+            "locationTrigger",
+            t2("\u6309\u8DEF\u5F84\u641C\u7D22", "Find by path"),
+            t2(
+              "\u7A7A\u67E5\u8BE2\u53EA\u770B\u5F53\u524D\u5C42\u3002\u8F93\u5165\u7B14\u8BB0\u540D\u6216\u522B\u540D\u53EF\u67E5\u5B50\u76EE\u5F55\u3002\u56DE\u8F66\u6253\u5F00\u76EE\u5F55\u6216\u641C\u7D22\u7B14\u8BB0\uFF0C\u2190 \u8FD4\u56DE\u3002Ctrl/\u2318 + \u56DE\u8F66\u641C\u7D22\u6574\u4E2A\u76EE\u5F55\u3002",
+              "Browse one level or type to search descendants. Enter opens a folder or searches a note. Left goes back. Ctrl/Cmd + Enter searches a folder."
+            ),
+            (v) => this.triggerError("locationTrigger", v)
+          );
+          const all = new Setting(el).setName(t2("\u67E5\u5168\u90E8\u6765\u6E90", "All sources")).setDesc(
+            t2(
+              "\u4E5F\u53EF\u4EE5\u5728\u641C\u7D22\u5019\u9009\u4E0A\u70B9\u300C\u67E5\u5168\u90E8\u300D\u3002",
+              "Also available from the search menu."
+            )
+          );
+          shortcutButton(p, all, "profile-nsVault");
+          button(
+            el,
+            t2("\u7EC3\u4E60\u591A\u7B14\u8BB0\u641C\u7D22", "Practice searching notes"),
+            () => p.openPractice("advanced", "routes"),
+            "play",
+            "ns-link"
+          );
+          new Setting(el).setName(t2("\u65E5\u5E38\u641C\u7D22\u53EA\u67E5\u5E38\u7528\u7D20\u6750", "Keep everyday search focused")).setDesc(
+            t2(
+              "\u67E5\u9ED8\u8BA4\u7B14\u8BB0\u548C\u4E34\u65F6\u7D20\u6750\u3002\u672A\u8BBE\u9ED8\u8BA4\u7B14\u8BB0\u65F6\u67E5\u5168\u90E8\u542F\u7528\u6765\u6E90\u3002",
+              "Search the default note and local snippets, or all sources without a default. Use All sources to expand this search."
+            )
+          ).addToggle(
+            (b) => b.setValue(p.settings.quickOnly).onChange((v) => this.save("quickOnly", v))
+          );
+          this.summary = el.createDiv({ cls: "ns-source-summary" });
+          this.sourceInfo();
+          if (p.settings.vaultTrigger)
+            this.textField(
+              "vaultTrigger",
+              t2("\u65E7\u7248\u5168\u5E93\u89E6\u53D1\u7B26", "Legacy all-source trigger"),
+              t2("\u7559\u7A7A\u79FB\u9664\u3002", "Clear to remove."),
+              (v) => this.triggerError("vaultTrigger", v)
+            );
+          if (nav("multiTab", [
+            ["rules", t2("\u6765\u6E90\u89C4\u5219", "Sources")],
+            ["tags", t2("\u6279\u91CF\u6807\u7B7E", "Batch tags")]
+          ]) === "tags")
+            return manager.drawTags(this, el);
+          return manager.drawRules(this, el);
+        }
+        button(
+          el,
+          t2("\u7EC3\u4E60\u4E34\u65F6\u6536\u5F55", "Practice local capture"),
+          () => p.openPractice("advanced", "local"),
+          "play",
+          "ns-link"
+        );
+        this.textField(
+          "hereTrigger",
+          t2("\u641C\u7D22\u4E0E\u6536\u5F55", "Search and save"),
+          t2(
+            "\u8F93\u5165\u5185\u5BB9\uFF0C\u672A\u627E\u5230\u65F6\u6309\u56DE\u8F66\u6536\u5F55\u3002\u7528\u5206\u9694\u7B26\u6DFB\u52A0\u522B\u540D\u3002",
+            "Type a query. Press Enter to save a missing item. Append an alias with the separator."
+          ),
+          (v) => this.triggerError("hereTrigger", v)
+        );
         section(el, t2("\u4EC5\u672C\u7BC7\u6216\u672C\u767D\u677F\u4F7F\u7528", "Note and canvas snippets"));
         el.createEl("p", {
           cls: "ns-help",
@@ -5366,20 +6956,22 @@ var require_settings = __commonJS({
             "Right-click to save to this note or canvas. Text and Markdown cards share one canvas collection. Markdown cards also see their note\u2019s snippets. Back up the plugin\u2019s data.json to keep them."
           )
         });
-        this.textField(
-          "localTrigger",
-          t2("\u672C\u7BC7\u6536\u5F55\u89E6\u53D1\u5B57\u7B26", "Local capture trigger (optional)"),
-          t2(
-            "\u4F8B\u5982\u8BBE\u4E3A --+\uFF0C\u8F93\u5165 --+\u5185\u5BB9" + p.settings.aliasSeparator + "\u522B\u540D \u5373\u53EF\u6536\u5F55\u5230\u5F53\u524D\u7B14\u8BB0\u6216\u767D\u677F\u3002\u7559\u7A7A\u5173\u95ED\u3002",
-            "For example, set --+ and type --+text" + p.settings.aliasSeparator + "alias to save locally. Blank disables it."
-          ),
-          (v) => this.triggerError("localTrigger", v)
-        );
+        if (p.settings.localTrigger)
+          this.textField(
+            "localTrigger",
+            t2("\u65E7\u7248\u6536\u5F55\u5165\u53E3", "Legacy capture trigger"),
+            t2(
+              "\u5DF2\u4FDD\u7559\u81EA\u5B9A\u4E49\u5165\u53E3\uFF0C\u7559\u7A7A\u53EF\u79FB\u9664\u3002",
+              "Your old trigger still works. Clear to remove."
+            ),
+            (v) => this.triggerError("localTrigger", v)
+          );
+        manager.drawLocal(this, el);
       }
       triggerError(key, value) {
         try {
           validTriggers(
-            { ...this.plugin.settings, [key]: value },
+            key === "trigger" ? changeBase(this.plugin.settings, value) : { ...this.plugin.settings, [key]: value },
             this.plugin.otherSettings()
           );
           return "";
@@ -5435,6 +7027,414 @@ var require_settings = __commonJS({
   }
 });
 
+// src/lessons.js
+var require_lessons = __commonJS({
+  "src/lessons.js"(exports2, module2) {
+    var matrix = "\\begin{pmatrix}$0\\end{pmatrix}";
+    function lessons(t2) {
+      const group = t2("\u96C6\u5408", "Sets"), child = t2("\u5173\u7CFB", "Relations");
+      const alias = t2("\u771F\u5B50\u96C6", "subset"), member = t2("\u5C5E\u4E8E", "member");
+      const shortcut = t2("\u3011", "]");
+      return [
+        {
+          title: t2("\u63D2\u5165\u4E00\u4E2A\u77E9\u9635", "Insert a matrix"),
+          detail: t2(
+            "\u5199\u63A8\u5BFC\u65F6\uFF0C\u53EA\u8BB0\u5F97\u77E9\u9635\u957F\u4EC0\u4E48\u6837\uFF1F\u8F93\u5165\u4E0B\u9762\u7684\u641C\u7D22\u8BCD\uFF0C\u770B\u4E00\u773C\u516C\u5F0F\u9884\u89C8\uFF0C\u518D\u6309\u56DE\u8F66\u3002",
+            "Writing a proof? Type the query below, check the formula preview, then press Enter."
+          ),
+          query: "//matrix",
+          check: ({ row }) => row.type === "entry" && row.body === matrix,
+          win: t2(
+            "\u77E9\u9635\u6E90\u7801\u5DF2\u7ECF\u63D2\u5165\u3002\u5149\u6807\u505C\u5728\u4E24\u4FA7\u62EC\u53F7\u4E4B\u95F4\uFF0C\u53EF\u4EE5\u76F4\u63A5\u586B\u5199\u3002",
+            "The LaTeX is in the editor. The cursor is inside the matrix, ready for its first entry."
+          )
+        },
+        {
+          title: t2("\u628A\u516C\u5F0F\u5B58\u4E0B\u6765", "Save a formula"),
+          detail: t2(
+            "\u628A\u771F\u5B50\u96C6\u7B26\u53F7\u5B58\u5230\u7B14\u8BB0\u5F00\u5934\u3002\u7AD6\u7EBF\u5DE6\u8FB9\u5199\u8981\u63D2\u5165\u7684\u539F\u6587\uFF0C\u53F3\u8FB9\u5199\u4E0B\u6B21\u60F3\u641C\u7684\u522B\u540D\u3002\u8F93\u5165\u540E\u9009\u62E9\u300C\u5B58\u5165\u7D20\u6750\u7B14\u8BB0\u300D\u3002",
+            "Save the proper-subset symbol at the top of the note. Put its LaTeX before the bar and a name you will remember after it. Choose \u201CSave to default note\u201D."
+          ),
+          query: "//\\subsetneq|" + alias,
+          check: ({ row }) => row.type === "add" && !row.path.length && row.term === "\\subsetneq" && row.alias === alias,
+          win: t2(
+            "\u516C\u5F0F\u5DF2\u5B58\u5165\u7EC3\u4E60\u7B14\u8BB0\u3002\u4E0B\u6B21\u641C\u300C\u771F\u5B50\u96C6\u300D\u5C31\u80FD\u63D2\u5165\u5B83\u3002",
+            "Saved. Next time, search for \u201Csubset\u201D to insert it."
+          )
+        },
+        {
+          title: t2("\u7ED9\u7D20\u6750\u5206\u7EC4", "Organize a group"),
+          detail: t2(
+            "\u628A\u300C\u5C5E\u4E8E\u300D\u653E\u5230\u300C\u96C6\u5408\u300D\u91CC\u7684\u300C\u5173\u7CFB\u300D\u5206\u7EC4\u3002\u659C\u6760\u5206\u5C42\uFF0C\u5173\u7CFB\u540E\u7684 |\u3011 \u7ED9\u8FD9\u4E2A\u5206\u7EC4\u53D6\u5FEB\u6377\u522B\u540D\u3002\u8F93\u5165\u540E\u9009\u62E9\u6536\u5F55\u3002",
+            "File the membership symbol in Sets \u2192 Relations. Slashes separate groups. The |] after Relations gives that group a shortcut. Enter the command and save."
+          ),
+          query: "//" + group + "/" + child + "|" + shortcut + "/\\in|" + member,
+          check: ({ row }) => row.type === "add" && row.path.join("/") === group + "/" + child && row.pathAliases[1] === shortcut && row.term === "\\in" && row.alias === member,
+          win: t2(
+            "\u5C55\u5F00\u4E0B\u65B9\u7684\u7EC3\u4E60\u7B14\u8BB0\uFF0C\u80FD\u770B\u5230\u4E24\u4E2A\u5C42\u7EA7\u7684\u6807\u9898\u3001\u5206\u7EC4\u522B\u540D\uFF0C\u4EE5\u53CA\u65B0\u7D20\u6750\u6240\u5728\u7684\u8868\u683C\u3002",
+            "Open the practice note below to see the nested headings, the group alias and the new table row."
+          )
+        },
+        {
+          title: t2("\u7528\u5206\u7EC4\u522B\u540D\u627E\u56DE\u6765", "Find it by its group alias"),
+          detail: t2(
+            "\u8FD9\u6B21\u53EA\u8F93\u5165\u5206\u7EC4\u7684\u5FEB\u6377\u522B\u540D\uFF0C\u5C31\u80FD\u770B\u5230\u521A\u6536\u5F55\u7684\u300C\u5C5E\u4E8E\u300D\u3002\u786E\u8BA4\u5019\u9009\uFF0C\u628A\u5B83\u63D2\u5165\u7EC3\u4E60\u533A\u3002",
+            "Open the group using just its shortcut. Select the membership symbol you just saved to insert it."
+          ),
+          query: "//" + shortcut,
+          check: ({ row, query }) => query === "//" + shortcut && row.type === "entry" && row.body === "\\in",
+          win: t2(
+            "\u8F93\u5165\u4E24\u4E2A\u659C\u6760\u548C\u4E00\u4E2A\u522B\u540D\uFF0C\u5C31\u53D6\u51FA\u4E86\u5B50\u5206\u7EC4\u91CC\u7684\u516C\u5F0F\u3002",
+            "You reached a nested formula with a single group alias."
+          )
+        },
+        {
+          title: t2("\u6362\u6210\u987A\u624B\u7684\u6309\u952E", "Try different keys"),
+          detail: t2(
+            "\u628A\u7EC3\u4E60\u89E6\u53D1\u7B26\u4ECE // \u6539\u6210 ;;\uFF0C\u786E\u8BA4\u952E\u9009\u300C\u4EC5\u7A7A\u683C\u300D\u3002\u7528\u65B0\u89E6\u53D1\u7B26\u641C\u7D22\u77E9\u9635\uFF0C\u518D\u6309\u7A7A\u683C\u63D2\u5165\u3002",
+            "Change the practice trigger from // to ;; and select Space only. Search for the matrix with the new trigger, then press Space to insert it."
+          ),
+          query: ";;matrix",
+          check: ({ row, query, key, settings }) => query === ";;matrix" && row.type === "entry" && row.body === matrix && settings.trigger === ";;" && settings.confirmKey === "space" && key === " ",
+          win: t2(
+            "\u7EC3\u4E60\u5B8C\u6210\u3002\u8981\u5728\u65E5\u5E38\u7B14\u8BB0\u91CC\u7528\u8FD9\u5957\u6309\u952E\uFF0C\u53EF\u5230 Note Snippets \u8BBE\u7F6E\u7684\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u4FEE\u6539\u3002",
+            "Practice complete. To use these keys in your notes, change them under Controls in Note Snippets settings."
+          )
+        }
+      ];
+    }
+    function topics(t2) {
+      return [
+        [
+          "routes",
+          t2("\u4ECE\u591A\u7BC7\u7B14\u8BB0\u627E\u5230\u4E00\u6761\u7D20\u6750", "Search across notes"),
+          t2(
+            "\u5148\u641C\u5185\u5BB9\uFF0C\u6216\u7528\u7B14\u8BB0\u522B\u540D\u3001\u6587\u4EF6\u5939\u9501\u5B9A\u8303\u56F4\u3002",
+            "Search text first or narrow by alias or folder."
+          ),
+          "folder-search"
+        ],
+        [
+          "local",
+          t2("\u53EA\u5728\u8FD9\u7BC7\u7B14\u8BB0\u91CC\u7528", "Keep it in this note"),
+          t2(
+            "\u5148\u4E34\u65F6\u6536\u5F55\uFF0C\u9700\u8981\u65F6\u518D\u8F6C\u6210\u901A\u7528\u7D20\u6750\u3002",
+            "Save locally, then promote a favorite."
+          ),
+          "bookmark"
+        ],
+        [
+          "canvas",
+          t2("\u5728\u540C\u4E00\u767D\u677F\u8DE8\u5361\u7247\u53D6\u7528", "Reuse across a canvas"),
+          t2(
+            "\u5728\u5361\u7247 A \u6536\u5F55\uFF0C\u5728\u5361\u7247 B \u63D2\u5165\u3002",
+            "Save on card A and insert on card B."
+          ),
+          "panels-top-left"
+        ],
+        [
+          "rank",
+          t2("\u8BA9\u5E38\u7528\u7B26\u53F7\u6392\u5230\u524D\u9762", "Bring favorites forward"),
+          t2("\u5BF9\u6BD4\u667A\u80FD\u6392\u5E8F\u548C\u7B14\u8BB0\u539F\u5E8F\u3002", "Compare smart order with note order."),
+          "list-ordered"
+        ],
+        [
+          "pick",
+          t2("\u7528\u5B57\u6BCD\u952E\u9009\u4E0B\u4E00\u6761", "Navigate by letter"),
+          t2(
+            "\u5728\u641C\u7D22\u4E0E\u9009\u62E9\u4E4B\u95F4\u5207\u6362\uFF0C\u8BD5\u8BD5 A \u952E\u3002",
+            "Switch modes and use A to move down."
+          ),
+          "keyboard"
+        ],
+        [
+          "slots",
+          t2("\u4E3A\u7B26\u53F7\u56FA\u5B9A\u952E\u4F4D", "Pin a symbol to a key"),
+          t2(
+            "\u8BBE\u7F6E\u72EC\u7ACB\u5165\u53E3\uFF0C\u6309\u4E00\u4E2A\u5B57\u6BCD\u63D2\u5165 \u03B2\u3002",
+            "Use a separate trigger and a key for \u03B2."
+          ),
+          "layout-grid"
+        ],
+        [
+          "nest",
+          t2("\u5728\u79EF\u5206\u91CC\u586B\u5199\u5206\u5F0F", "Nest a fraction"),
+          t2(
+            "\u586B\u5B8C\u5206\u6BCD\uFF0C\u518D\u6309 Tab \u56DE\u5230\u79EF\u5206\u53D8\u91CF\u3002",
+            "Return to the integral after the denominator."
+          ),
+          "braces"
+        ]
+      ];
+    }
+    var integral = "\\int_0^1 $0\\,d$1";
+    var fraction = "\\frac{$0}{$1}";
+    function challenges(t2, id) {
+      const task = (title, detail, query, check, win, extra = {}) => ({
+        title,
+        detail,
+        query,
+        check,
+        win,
+        ...extra
+      });
+      const inserted = (body) => (a) => a.row.type === "entry" && a.row.body === body;
+      const saved = ({ row }) => row.type === "add" && row.local && row.term === "\\theta" && row.alias === "th";
+      if (id === "routes") {
+        const note = t2("\u4EE3\u6570", "algebra"), folder = t2("\u6570\u5B66/", "Math/");
+        return [
+          task(
+            t2("\u628A\u5E38\u7528\u8F93\u5165\u7559\u7ED9\u53CC\u659C\u6760", "Start with favorites"),
+            t2(
+              "\u8F93\u5165 //set \u5E76\u6309\u56DE\u8F66\u3002\u8FD9\u91CC\u6709\u4E09\u7BC7\u8BFE\u7A0B\u7B14\u8BB0\uFF0C\u65E5\u5E38\u5165\u53E3\u53EA\u67E5\u9ED8\u8BA4\u7B14\u8BB0\u548C\u4E34\u65F6\u7D20\u6750\u3002",
+              "Type //set and press Enter. This route searches your default note and local captures."
+            ),
+            "//set",
+            (a) => a.profile === "search" && a.row.body === "\\setminus",
+            t2("\u53EF\u5728\u4E0B\u65B9\u51B3\u5B9A\u65E5\u5E38\u641C\u7D22\u8303\u56F4\u3002", "Choose your everyday scope below.")
+          ),
+          task(
+            t2("\u6D4F\u89C8\u6839\u76EE\u5F55", "Browse one level at a time"),
+            t2(
+              "\u8F93\u5165 //@\uFF0C\u53EA\u663E\u793A\u6839\u76EE\u5F55\u4E0B\u7684\u6587\u4EF6\u5939\u548C\u7B14\u8BB0\u3002\u56DE\u8F66\u8FDB\u5165\u6570\u5B66\uFF0C\u518D\u56DE\u8F66\u641C\u7D22\u7B2C\u4E00\u8BB2\uFF0C\u518D\u56DE\u8F66\u63D2\u5165 \u03B1\u3002",
+              "Type //@ to list root items. Press Enter on Math, then Enter on Lecture one, then Enter to insert \u03B1."
+            ),
+            "//@",
+            (a) => a.locations?.[0]?.startsWith(folder) && a.row.body === "\\alpha",
+            t2("\u2192 \u8FDB\u5165\u76EE\u5F55\uFF0C\u2190 \u8FD4\u56DE\u3002", "Right opens a folder and Left goes back."),
+            { keys: ["Enter", "Enter", "Enter"] }
+          ),
+          task(
+            t2("\u901A\u8FC7\u522B\u540D\u76F4\u63A5\u627E\u7B14\u8BB0", "Find a note by alias"),
+            t2(
+              "\u8F93\u5165 //@\u4EE3\u6570\uFF0C\u8DE8\u76EE\u5F55\u67E5\u627E\u7B14\u8BB0\u522B\u540D\u3002\u6309\u56DE\u8F66\u641C\u7D22\u8FD9\u7BC7\u7B14\u8BB0\uFF0C\u518D\u56DE\u8F66\u63D2\u5165 \u03B1\u3002",
+              "Type //@algebra to find a note by alias across folders. Enter searches this note, then Enter inserts \u03B1."
+            ),
+            "//@" + note,
+            (a) => a.locations?.length === 1 && a.row.body === "\\alpha",
+            t2(
+              "\u8F93\u5165\u540D\u79F0\u53EF\u641C\u7D22\u5404\u5C42\uFF0C\u7559\u7A7A\u53EA\u6D4F\u89C8\u5F53\u524D\u5C42\u3002",
+              "Type to search descendants. An empty query lists one level."
+            ),
+            { keys: ["Enter", "Enter"] }
+          ),
+          task(
+            t2("\u9650\u5B9A\u6574\u4E2A\u6587\u4EF6\u5939", "Scope a folder"),
+            t2(
+              "\u8F93\u5165 //@\u6570\u5B66\uFF0C\u6309 \u2192 \u67E5\u770B\u5B50\u9879\uFF0C\u2190 \u8FD4\u56DE\u3002Ctrl/\u2318 + \u56DE\u8F66\u641C\u7D22\u6574\u4E2A\u76EE\u5F55\uFF0C\u6309 \u2193 \u9009 \u03B2\uFF0C\u518D\u56DE\u8F66\u3002",
+              "Type //@Math. Right opens the folder. Left goes back. Ctrl/Cmd + Enter searches the folder. Down selects \u03B2, then Enter inserts it."
+            ),
+            "//@" + folder.slice(0, -1),
+            (a) => a.locations?.[0] === folder && a.row.body === "\\beta",
+            t2(
+              "Ctrl/\u2318 + \u56DE\u8F66\u67E5\u6574\u4E2A\u76EE\u5F55\u3002",
+              "Ctrl/Cmd + Enter includes enabled descendants."
+            ),
+            {
+              keys: ["ArrowRight", "ArrowLeft", "Ctrl+Enter", "ArrowDown", "Enter"]
+            }
+          ),
+          task(
+            t2("\u76F4\u63A5\u8F93\u5165\u7B14\u8BB0\u8DEF\u5F84\u548C\u5173\u952E\u8BCD", "Type the note path and a keyword"),
+            t2(
+              "\u8F93\u5165 //@\u6570\u5B66/02 \u7B2C\u4E8C\u8BB2.md/beta\uFF0C\u56DE\u8F66\u63D2\u5165 \u03B2\u3002",
+              "Type //@Math/02 Lecture two.md/beta and press Enter."
+            ),
+            "//@" + folder + t2("02 \u7B2C\u4E8C\u8BB2.md/", "02 Lecture two.md/") + "beta",
+            (a) => a.locations?.[0]?.startsWith(folder) && a.row.body === "\\beta",
+            t2(
+              "\u65E5\u5E38\u641C\u7D22\u8FD8\u53EF\u4EE5\u70B9\u300C\u67E5\u5168\u90E8\u300D\u6216\u300C\u6307\u5B9A\u6765\u6E90\u300D\u4FDD\u7559\u5173\u952E\u8BCD\u3002",
+              "All sources and Choose source keep your everyday query."
+            ),
+            { keys: ["Enter"] }
+          )
+        ];
+      }
+      const local = id === "local";
+      if (local || id === "canvas")
+        return [
+          task(
+            local ? t2("\u6682\u5B58\u4E00\u4E2A\u89D2\u5EA6\u7B26\u53F7", "Save an angle symbol") : t2("\u5728\u5361\u7247 A \u6536\u5F55", "Save on card A"),
+            local ? t2(
+              "\u8F93\u5165 //. \u540E\u53EF\u641C\u7D22\u672C\u7BC7\u3002\u672A\u5339\u914D\u65F6\uFF0C\u586B\u5199 \u03B8 \u7684\u6E90\u7801\u548C\u522B\u540D th\uFF0C\u6309\u56DE\u8F66\u6536\u5F55\u3002",
+              "Here //. saves locally. Name the source for \u03B8 th and press Enter."
+            ) : t2(
+              "\u5728\u6A21\u62DF\u767D\u677F\u7684\u6587\u672C\u5361\u7247\u91CC\uFF0C\u7528 //. \u6536\u5F55 \u03B8\uFF0C\u522B\u540D\u8BBE\u4E3A th\u3002",
+              "In a simulated text card, use //. to save \u03B8 as th."
+            ),
+            "//.\\theta|th",
+            saved,
+            local ? t2(
+              "\u5DF2\u5B58\u5165\u7EC3\u4E60\u7B14\u8BB0\u7684\u672C\u7BC7\u7D20\u6750\u3002\u5B9E\u9645\u4F7F\u7528\u65F6\u4E5F\u53EF\u4EE5\u9009\u4E2D\u6587\u5B57\uFF0C\u53F3\u952E\u300C\u6536\u5F55\u5230\u672C\u7BC7\u300D\u3002",
+              "Saved locally. You can also right-click a selection and save to this note."
+            ) : t2(
+              "\u5DF2\u6536\u5F55\u5230\u6574\u5F20\u767D\u677F\u3002\u4E0B\u4E00\u6B65\u5207\u6362\u5230\u53E6\u4E00\u5F20\u5361\u7247\u3002",
+              "Saved on this board. Move to a different card next."
+            )
+          ),
+          task(
+            local ? t2("\u8F6C\u6210\u901A\u7528\u7D20\u6750", "Promote the snippet") : t2("\u5728\u5361\u7247 B \u53D6\u7528", "Insert on card B"),
+            local ? t2(
+              "\u641C th\uFF0C\u70B9\u51FB\u5019\u9009\u672B\u5C3E\u7684\u300C\u8F6C\u901A\u7528\u300D\u3002\u8FD9\u6B21\u5148\u522B\u6309\u56DE\u8F66\u3002",
+              "Search th. Click Promote at the end of the result instead of inserting it."
+            ) : t2(
+              "\u73B0\u5728\u662F\u540C\u4E00\u767D\u677F\u7684\u7B14\u8BB0\u5361\u7247\u3002\u641C th\uFF0C\u786E\u8BA4\u300C\u672C\u767D\u677F\u300D\u7684\u5019\u9009\u3002",
+              "In a Markdown card on the same board, search th and insert the Canvas result."
+            ),
+            "//.th",
+            local ? (a) => a.action === "promote" && a.row.body === "\\theta" : (a) => inserted("\\theta")(a) && !!a.row.source.canvas,
+            local ? t2(
+              "\u5DF2\u8F6C\u5165\u901A\u7528\u7EC3\u4E60\u7B14\u8BB0\u3002\u672C\u7BC7\u526F\u672C\u5DF2\u79FB\u9664\u3002",
+              "Moved into the shared practice note and removed the local copy."
+            ) : t2(
+              "\u540C\u4E00\u767D\u677F\u7684\u5361\u7247\u5171\u4EAB\u8FD9\u6761\u7D20\u6750\u3002\u6362\u5230\u53E6\u4E00\u5F20\u767D\u677F\u5C31\u4E0D\u4F1A\u5E26\u8FC7\u53BB\u3002",
+              "Cards on this board share \u03B8. Other boards do not."
+            ),
+            { promote: local }
+          ),
+          ...local ? [
+            task(
+              t2("\u6362\u4E00\u7BC7\u7B14\u8BB0\u518D\u8BD5", "Try another note"),
+              t2(
+                "\u5DF2\u5207\u6362\u5230\u7EC3\u4E60\u7B14\u8BB0 B\u3002\u518D\u641C\u4E00\u6B21 th\uFF0C\u6309\u56DE\u8F66\u3002",
+                "In note B, search th again and press Enter."
+              ),
+              "//th",
+              (a) => inserted("\\theta")(a) && !a.row.entry.localId,
+              t2(
+                "\u73B0\u5728\u5176\u4ED6\u7B14\u8BB0\u4E5F\u80FD\u7528 \u03B8\u3002\u5B9E\u9645\u5FEB\u6377\u6536\u5F55\u53EF\u5728\u300C\u9AD8\u7EA7\u529F\u80FD \u2192 \u4E34\u65F6\u7D20\u6750\u300D\u8BBE\u7F6E\u3002",
+                "\u03B8 now works across notes. Set your local trigger under Advanced \u2192 Local capture."
+              )
+            )
+          ] : []
+        ];
+      if (id === "rank")
+        return [
+          task(
+            t2("\u5148\u7528\u4E00\u6B21 \u03B3", "Use \u03B3 once"),
+            t2(
+              "\u539F\u987A\u5E8F\u4E3A \u03B1\u3001\u03B2\u3001\u03B3\u3002\u5148\u641C gamma \u5E76\u63D2\u5165\uFF0C\u7EC3\u4E60\u4F1A\u8BB0\u4E0B\u8FD9\u4E00\u6B21\u4F7F\u7528\u3002",
+              "The note lists \u03B1, \u03B2, \u03B3. Search gamma and insert it once."
+            ),
+            "//gamma",
+            inserted("\\gamma"),
+            t2(
+              "\u5DF2\u8BB0\u5F55\u4E00\u6B21\u63D2\u5165\u3002\u518D\u6253\u5F00\u641C\u7D22\uFF0C\u770B\u770B\u7B2C\u4E00\u6761\u53D8\u6210\u4E86\u4EC0\u4E48\u3002",
+              "One insertion recorded. Check which result now comes first."
+            )
+          ),
+          task(
+            t2("\u89C2\u5BDF\u987A\u5E8F\u53D8\u5316", "Compare the order"),
+            t2(
+              "\u53EA\u8F93\u5165 //\u3002\u8BD5\u7740\u5207\u6362\u6392\u5E8F\uFF0C\u6700\u540E\u7528\u667A\u80FD\u6392\u5E8F\u786E\u8BA4\u7B2C\u4E00\u6761 \u03B3\u3002",
+              "Type // alone. Compare both orders, then accept \u03B3 first in Smart order."
+            ),
+            "//",
+            (a) => a.query === "//" && a.sort === "smart" && a.selected === 0 && inserted("\\gamma")(a),
+            t2(
+              "\u667A\u80FD\u6392\u5E8F\u4F1A\u53C2\u8003\u672C\u7BC7\u4F7F\u7528\u8BB0\u5F55\u3002\u7CBE\u786E\u522B\u540D\u4ECD\u4F18\u5148\u3002\u53EF\u5728\u300C\u89E6\u53D1\u65B9\u6848 \u2192 \u65E5\u5E38\u641C\u7D22\u300D\u8C03\u6574\u3002",
+              "Smart order uses this note\u2019s history. Exact aliases still win. Change it under Profiles \u2192 Search."
+            ),
+            { compare: true }
+          )
+        ];
+      if (id === "pick")
+        return [
+          task(
+            t2("\u7528\u5B57\u6BCD\u952E\u9009\u4E2D \u03B2", "Move to \u03B2 with a letter"),
+            t2(
+              "\u8F93\u5165 //\uFF0C\u6309 Tab \u8FDB\u5165\u9009\u62E9\u6A21\u5F0F\uFF0C\u518D\u6309\u4E0B\u65B9\u9009\u5B9A\u7684\u5B57\u6BCD\u79FB\u52A8\u5230 \u03B2\uFF0C\u56DE\u8F66\u63D2\u5165\u3002",
+              "Type //, press Tab to select, use the chosen letter to move down, then press Enter to insert \u03B2."
+            ),
+            "//",
+            (a) => a.moved && a.pick && inserted("\\beta")(a),
+            t2(
+              "\u9009\u5B9A\u7684\u5B57\u6BCD\u53EA\u5728\u9009\u62E9\u6A21\u5F0F\u91CC\u79FB\u52A8\u5019\u9009\u3002\u6309\u952E\u53EF\u5728\u300C\u9AD8\u7EA7\u529F\u80FD \u2192 \u81EA\u5B9A\u4E49\u641C\u7D22 \u2192 \u9009\u62E9\u4E0E\u6392\u5E8F\u300D\u81EA\u5B9A\u4E49\u3002",
+              "The chosen letter navigates in selection mode. Customize it under Advanced \u2192 Custom search \u2192 Keys and ranking."
+            ),
+            {}
+          ),
+          task(
+            t2("\u8BA9\u5B57\u6BCD\u6062\u590D\u8F93\u5165", "Type the letter again"),
+            t2(
+              "\u8FD9\u6B21\u76F4\u63A5\u8F93\u5165 //alpha\u3002\u7559\u5728\u641C\u7D22\u6A21\u5F0F\uFF0C\u5B57\u6BCD\u4F1A\u6B63\u5E38\u8F93\u5165\u3002",
+              "Type //alpha directly. In search mode letters work normally."
+            ),
+            "//alpha",
+            (a) => a.query === "//alpha" && !a.pick && inserted("\\alpha")(a),
+            t2(
+              "\u73B0\u5728\u4F60\u53EF\u4EE5\u6309 Tab \u5728\u8F93\u5165\u6587\u5B57\u4E0E\u64CD\u4F5C\u5019\u9009\u4E4B\u95F4\u5207\u6362\u3002",
+              "Tab switches between typing and selecting."
+            )
+          )
+        ];
+      if (id === "slots")
+        return [
+          task(
+            t2("\u7ED9 \u03B2 \u9009\u4E00\u4E2A\u4F4D\u7F6E", "Choose a key for \u03B2"),
+            t2(
+              "\u70B9\u4E00\u4E2A\u952E\u4F4D\u7ED1\u5B9A \u03B2\u3002\u518D\u8F93\u5165 @@ \u6253\u5F00\u72EC\u7ACB\u9762\u677F\uFF0C\u6309\u521A\u624D\u7ED1\u5B9A\u7684\u5B57\u6BCD\u3002",
+              "Assign \u03B2 to a key below. Type @@ to open its own panel, then press the letter."
+            ),
+            "@@",
+            (a) => a.profile === "symbols" && a.key?.toLowerCase() === a.binding && inserted("\\beta")(a),
+            t2(
+              "\u56FA\u5B9A\u952E\u4F4D\u4E0D\u968F\u6392\u5E8F\u53D8\u5316\u3002\u5148\u5728\u300C\u7ED1\u952E\u7BA1\u7406\u300D\u5F00\u542F\u5019\u9009\u7ED1\u952E\uFF0C\u518D\u6309 Ctrl+Shift+B\uFF0C\u8F93\u5165\u5B57\u6BCD\u6216\u6570\u5B57\uFF0C\u56DE\u8F66\u7ED1\u5B9A\u3002\u7528 \u2191 \u2193 \u5207\u6362\u9762\u677F\u3002",
+              "The key stays fixed. Enable binding under Key bindings, then press Ctrl+Shift+B on a suggestion, type a letter or digit and press Enter. Use \u2191 \u2193 to switch panels."
+            ),
+            { slots: true }
+          )
+        ];
+      if (id === "nest")
+        return [
+          task(
+            t2("\u63D2\u5165\u5916\u5C42\u79EF\u5206", "Insert the integral"),
+            t2(
+              "\u63D2\u5165\u79EF\u5206\u6A21\u677F\u3002\u7B2C\u4E00\u4E2A\u7A7A\u7559\u7ED9\u88AB\u79EF\u51FD\u6570\uFF0C\u7B2C\u4E8C\u4E2A\u7A7A\u7559\u7ED9\u79EF\u5206\u53D8\u91CF\u3002",
+              "Insert the integral. Its two fields are for the integrand and variable."
+            ),
+            "//int",
+            inserted(integral),
+            t2(
+              "\u5149\u6807\u5DF2\u5728\u88AB\u79EF\u51FD\u6570\u7684\u4F4D\u7F6E\u3002\u4E0B\u4E00\u6B65\u5728\u8FD9\u91CC\u518D\u63D2\u5165\u4E00\u4E2A\u5206\u5F0F\u3002",
+              "The caret is ready for a fraction inside the integral."
+            )
+          ),
+          task(
+            t2("\u5728\u5149\u6807\u5904\u63D2\u5165\u5206\u5F0F", "Insert a fraction inside"),
+            t2(
+              "\u76F4\u63A5\u8F93\u5165 //frac \u5E76\u786E\u8BA4\uFF0C\u4FDD\u7559\u5DF2\u6709\u7684\u79EF\u5206\u3002",
+              "Type //frac here and accept it, keeping the integral."
+            ),
+            "//frac",
+            (a) => inserted(fraction)(a) && a.text === "\\int_0^1 \\frac{}{}\\,d",
+            t2(
+              "\u73B0\u5728\u5149\u6807\u5728\u5206\u5B50\u3002\u4E0B\u4E00\u6B65\u8BD5\u8BD5\u586B\u5B8C\u5206\u6BCD\u56DE\u5230\u5916\u5C42\u3002",
+              "The caret is in the numerator. Fill both fields next."
+            ),
+            { keep: true }
+          ),
+          task(
+            t2("\u586B\u5B8C\u5206\u5F0F\uFF0C\u56DE\u5230\u79EF\u5206", "Return to the outer field"),
+            t2(
+              "\u4F9D\u6B21\u8F93\u5165 1\u3001Tab\u30012\u3001Tab\u3001x\u3002\u7B2C\u4E8C\u6B21 Tab \u4F1A\u8DF3\u5230\u5916\u5C42\u7684\u79EF\u5206\u53D8\u91CF\u3002",
+              "Type 1, Tab, 2, Tab, x. The second Tab returns to the outer variable."
+            ),
+            "1 \u2192 Tab \u2192 2 \u2192 Tab \u2192 x",
+            (a) => a.text === "\\int_0^1 \\frac{1}{2}\\,dx" && a.tabs >= 2,
+            t2(
+              "\u79EF\u5206\u5DF2\u586B\u597D\u3002Shift + Tab \u8FD8\u80FD\u56DE\u5230\u4E4B\u524D\u7684\u586B\u5199\u4F4D\u7F6E\u3002",
+              "Complete. Shift + Tab moves back through previous fields."
+            ),
+            { keep: true, typing: true, keys: ["1", "Tab", "2", "Tab", "x"] }
+          )
+        ];
+      return [];
+    }
+    module2.exports = { matrix, lessons, topics, challenges, integral, fraction };
+  }
+});
+
 // src/onboarding.js
 var require_onboarding = __commonJS({
   "src/onboarding.js"(exports2, module2) {
@@ -5442,6 +7442,7 @@ var require_onboarding = __commonJS({
     var { lessons, matrix, integral, fraction } = require_lessons();
     var { expand } = require_format();
     var { keysFor, keyError, baseKeys } = require_profiles();
+    var { enabled: enabled2, changeBase } = require_features();
     var { validTriggers } = require_config();
     var { button } = require_settings_view();
     function restore(m) {
@@ -5566,9 +7567,9 @@ var require_onboarding = __commonJS({
       if (m.stage === m.steps.length) {
         delete progress.steps[key];
         if (key === "basic") progress.basicDone = true;
-        else if (p.settings.advanced && !progress.done.includes(key))
+        else if ((key === "routes" || p.settings.advanced) && !progress.done.includes(key))
           progress.done.push(key);
-      } else if (key === "basic" || p.settings.advanced)
+      } else if (key === "basic" || key === "routes" || p.settings.advanced)
         progress.steps[key] = m.stage;
       p.scheduleSave();
     }
@@ -5576,7 +7577,12 @@ var require_onboarding = __commonJS({
       const p = m.hostPlugin;
       if (!p) return;
       const s = p.settings, id = m.topic, stage = m.stage;
-      const key = !id ? ["input", "separator"][stage] : !s.advanced ? null : (id === "canvas" || id === "local") && !stage ? "local" : id === "rank" && stage === 1 ? "rank" : id === "pick" && !stage ? "pick" : id === "slots" ? "slots" : null;
+      if (id && !enabled2(
+        s,
+        id === "routes" ? "multi" : ["canvas", "local"].includes(id) ? "local" : "custom"
+      ))
+        return;
+      const key = !id ? ["input", "separator"][stage] : id === "routes" && !stage ? "scope" : (id === "canvas" || id === "local") && !stage ? "local" : id === "rank" && stage === 1 ? "rank" : id === "pick" && !stage ? "pick" : id === "slots" ? "slots" : null;
       if (!key || s.progress.choices[key]) return;
       const el = m.feedback.createDiv({ cls: "ns-custom" });
       el.dataset.setup = key;
@@ -5595,7 +7601,28 @@ var require_onboarding = __commonJS({
         return () => input.value.trim();
       };
       let read;
-      if (key === "input") {
+      if (key === "scope") {
+        const mode = field(
+          t2("\u65E5\u5E38\u641C\u7D22\u8303\u56F4", "Everyday scope"),
+          s.quickOnly ? "quick" : "all",
+          [
+            ["quick", t2("\u9ED8\u8BA4\u7B14\u8BB0\u4E0E\u4E34\u65F6\u7D20\u6750", "Default + local")],
+            ["all", t2("\u5168\u90E8\u5DF2\u542F\u7528\u6765\u6E90", "All enabled sources")]
+          ]
+        );
+        el.createDiv({
+          cls: "ns-help",
+          text: t2(
+            "\u672A\u9009\u9ED8\u8BA4\u7B14\u8BB0\u65F6\uFF0C\u5148\u67E5\u5168\u90E8\u6765\u6E90\u3002\u7EC3\u4E60\u59CB\u7EC8\u4F7F\u7528\u793A\u4F8B\u6309\u952E\u3002",
+            "Without a default note, all sources are searched. Practice uses sample keys."
+          )
+        });
+        const path = field(t2("\u8DEF\u5F84\u641C\u7D22", "Path search"), s.locationTrigger);
+        read = (next) => {
+          next.quickOnly = mode() === "quick";
+          next.locationTrigger = path();
+        };
+      } else if (key === "input") {
         el.createDiv({
           cls: "ns-help",
           text: t2(
@@ -5618,22 +7645,24 @@ var require_onboarding = __commonJS({
           ["enter", t2("\u56DE\u8F66", "Enter")],
           ["space", t2("\u7A7A\u683C", "Space")]
         ]);
-        read = (next) => Object.assign(next, {
-          trigger: trigger(),
-          browseTrigger: browse(),
-          confirmKey: confirm(),
-          dualTriggers: dual() === "both",
-          characterTriggers: s.characterTriggers !== false
-        });
+        read = (next) => {
+          const updated = changeBase(next, trigger());
+          Object.assign(next, updated, {
+            browseTrigger: browse() === s.browseTrigger ? updated.browseTrigger : browse(),
+            confirmKey: confirm(),
+            dualTriggers: dual() === "both",
+            characterTriggers: s.characterTriggers !== false
+          });
+        };
       } else if (key === "separator") {
         const alias = field(t2("\u522B\u540D\u5206\u9694\u7B26", "Alias separator"), s.aliasSeparator);
         read = (next) => next.aliasSeparator = alias();
       } else if (key === "local") {
         const local = field(
-          t2("\u672C\u7BC7\u4E0E\u767D\u677F\u6536\u5F55", "Local capture"),
-          s.localTrigger || (s.trigger || "//") + "+"
+          t2("\u672C\u7BC7\u4E0E\u767D\u677F\u641C\u7D22\u53CA\u6536\u5F55", "Search and save locally"),
+          s.hereTrigger
         );
-        read = (next) => next.localTrigger = local();
+        read = (next) => next.hereTrigger = local();
       } else if (key === "rank") {
         const sort = field(
           t2("\u65E5\u5E38\u641C\u7D22\u6392\u5E8F", "Search order"),
@@ -5678,13 +7707,36 @@ var require_onboarding = __commonJS({
           return;
         }
         const trigger = field(t2("\u72EC\u7ACB\u5165\u53E3", "Trigger"), "@@");
-        const which = field(t2("\u9009\u62E9\u771F\u5B9E\u7D20\u6750", "Choose a snippet"), "", [
-          ["", t2("\u8BF7\u9009\u62E9", "Select")],
-          ...entries.map((e, i) => [
-            String(i),
-            (e.alias || e.body).slice(0, 35) + " \xB7 " + e.source.path
-          ])
-        ]);
+        const limited = entries.length > 80;
+        const search = limited ? fields.createEl("input", {
+          attr: {
+            type: "search",
+            placeholder: t2("\u641C\u539F\u6587\u3001\u522B\u540D\u6216\u8DEF\u5F84", "Text, alias or path")
+          }
+        }) : null;
+        const which = field(t2("\u9009\u62E9\u771F\u5B9E\u7D20\u6750", "Choose a snippet"), "", []);
+        const select = fields.querySelector("select");
+        const repaint = () => {
+          const query = search?.value.trim().toLowerCase();
+          select.replaceChildren();
+          select.createEl("option", {
+            text: limited ? t2("\u6700\u591A\u663E\u793A 80 \u6761\uFF0C\u8BF7\u5148\u7B5B\u9009", "Showing up to 80. Type to narrow.") : t2("\u8BF7\u9009\u62E9", "Select"),
+            attr: { value: "" }
+          });
+          for (let i = 0; i < entries.length && select.options.length <= 80; i++) {
+            const e = entries[i];
+            if (query && ![e.alias, e.body, e.source.path].some(
+              (x) => x?.toLowerCase().includes(query)
+            ))
+              continue;
+            select.createEl("option", {
+              text: (e.alias || e.body).slice(0, 35) + " \xB7 " + e.source.path,
+              attr: { value: String(i) }
+            });
+          }
+        };
+        if (search) search.oninput = repaint;
+        repaint();
         const letter = m.binding;
         el.createDiv({
           text: t2(
@@ -5810,11 +7862,42 @@ var require_tutorial = __commonJS({
         };
         this.note = "";
         if (!id) this.saveEntry({ alias: "matrix", term: matrix, path: [] });
-        if (id === "local" || id === "canvas") this.settings.localTrigger = "//+";
+        if (id === "local" || id === "canvas")
+          Object.assign(this.settings, { hereTrigger: "//.", quickOnly: true });
         if (["rank", "pick", "slots"].includes(id))
           for (const name of ["alpha", "beta", "gamma"])
             this.saveEntry({ alias: name, term: "\\" + name, path: [] });
         if (id === "pick") this.settings.keys = { next: "a" };
+        if (id === "routes") {
+          Object.assign(this.settings, {
+            quickOnly: true,
+            vaultTrigger: "",
+            locationTrigger: "//@",
+            hereTrigger: "//."
+          });
+          this.samples = [
+            {
+              path: t2("\u6570\u5B66/01 \u7B2C\u4E00\u8BB2.md", "Math/01 Lecture one.md"),
+              aliases: [t2("\u4EE3\u6570", "algebra")],
+              body: "\\alpha"
+            },
+            {
+              path: t2("\u6570\u5B66/02 \u7B2C\u4E8C\u8BB2.md", "Math/02 Lecture two.md"),
+              aliases: [],
+              body: "\\beta"
+            },
+            {
+              path: t2("\u7269\u7406/\u7B2C\u4E00\u8BB2.md", "Physics/Lecture one.md"),
+              aliases: [],
+              body: "\\gamma"
+            }
+          ];
+          this.saveEntry({ path: [], term: "\\setminus", alias: "set" });
+          this.changeLocal({ path: "A.md" }, null, {
+            term: "\\theta",
+            alias: "th"
+          });
+        }
         if (id === "nest") {
           this.saveEntry({ alias: "int", term: integral, path: [] });
           this.saveEntry({ alias: "frac", term: fraction, path: [] });
@@ -5830,6 +7913,12 @@ var require_tutorial = __commonJS({
         ]) {
           item.source = this.file;
           if (item.body) item.key = entryKey2(item);
+        }
+        for (const source of this.samples || []) {
+          this.sources.set(source, true);
+          const entry = { source, path: [], body: source.body, alias: "" };
+          entry.key = entryKey2(entry);
+          this.index.entries.push(entry);
         }
       }
       saveEntry(row) {
@@ -5891,6 +7980,17 @@ var require_tutorial = __commonJS({
         return !!target.closest?.(".ns-lab-controls");
       }
       position() {
+        const panel = this.popup?.querySelector(".ns-source-panel");
+        if (!panel || this.currentPanel === panel) return;
+        this.currentPanel = panel;
+        this.win.requestAnimationFrame(() => {
+          if (!panel.isConnected) return;
+          const frame = this.plugin.modal.contentEl, footer = frame.querySelector(".practice-actions");
+          const box = panel.getBoundingClientRect(), area = frame.getBoundingClientRect();
+          const end = area.bottom - (footer?.offsetHeight || 0) - 8;
+          if (box.bottom > end)
+            frame.scrollTop += Math.min(box.top - area.top, box.bottom - end);
+        });
       }
       savedNotice() {
       }
@@ -5919,6 +8019,7 @@ var require_tutorial = __commonJS({
           selected: this.selected,
           pick: this.pick,
           profile: this.profile?.id,
+          locations: this.locations,
           sort: this.profile?.sort,
           binding: modal.binding,
           moved: modal.moved
@@ -5954,7 +8055,18 @@ var require_tutorial = __commonJS({
         this.titleEl.setText(t2("\u5165\u95E8\u7EC3\u4E60", "Guided practice"));
         this.completed = new Set(this.hostPlugin?.settings.progress.done || []);
         this.basics = lessons(t2);
-        this.catalog = topics(t2);
+        const order = [
+          "rank",
+          "pick",
+          "slots",
+          "nest",
+          "local",
+          "canvas",
+          "routes"
+        ];
+        this.catalog = topics(t2).sort(
+          (a, b) => order.indexOf(a[0]) - order.indexOf(b[0])
+        );
         this.basicStage = 0;
         this.basicNote = null;
         if (this.startTrack === "advanced")
@@ -5975,7 +8087,7 @@ var require_tutorial = __commonJS({
         const header = el.createDiv({ cls: "ns-lab-header" });
         const bar = header.createDiv({ cls: "ns-lab-tabs" });
         for (const [adv, label] of [
-          [false, t2("\u57FA\u7840\u5165\u95E8", "Essentials")],
+          [false, t2("\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0", "Default note")],
           [true, t2("\u9AD8\u7EA7\u5B9E\u6218", "Advanced")]
         ]) {
           const b = btn(
@@ -6009,6 +8121,12 @@ var require_tutorial = __commonJS({
         });
         const grid = el.createDiv({ cls: "ns-lab-catalog" });
         for (const [id, title, desc, ico] of this.catalog) {
+          const group = {
+            rank: t2("\u81EA\u5B9A\u4E49\u641C\u7D22", "Custom search"),
+            local: t2("\u4E34\u65F6\u7D20\u6750", "Local snippets"),
+            routes: t2("\u591A\u7B14\u8BB0\u641C\u7D22", "Multiple notes")
+          }[id];
+          if (group) grid.createDiv({ cls: "ns-topic-group", text: group });
           const b = btn(grid, "", () => this.start(id));
           b.dataset.lesson = id;
           const done = this.completed.has(id);
@@ -6057,7 +8175,7 @@ var require_tutorial = __commonJS({
         });
         const progress = el.createDiv({ cls: "ns-lab-progress" });
         progress.createEl("strong", {
-          text: id ? this.catalog.find((r) => r[0] === id)[1] : t2("\u57FA\u7840\u5165\u95E8", "Essentials")
+          text: id ? this.catalog.find((r) => r[0] === id)[1] : t2("\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0", "Default note")
         });
         const meter = progress.createDiv({ cls: "ns-lab-meter" });
         this.steps.forEach(
@@ -6285,13 +8403,24 @@ var require_tutorial = __commonJS({
         for (const key of keys) {
           const b = btn(
             this.keys,
-            key === " " ? t2("\u7A7A\u683C", "Space") : key.toUpperCase(),
+            key === " " ? t2("\u7A7A\u683C", "Space") : {
+              ArrowLeft: "\u2190",
+              ArrowRight: "\u2192",
+              ArrowUp: "\u2191",
+              ArrowDown: "\u2193"
+            }[key] ?? key.toUpperCase(),
             () => {
               const target = this.menu.pickTarget || this.view.contentDOM;
               target.focus({ preventScroll: true });
               const event = new target.ownerDocument.defaultView.KeyboardEvent(
                 "keydown",
-                { key, bubbles: true, composed: true, cancelable: true }
+                {
+                  key: key === "Ctrl+Enter" ? "Enter" : key,
+                  ctrlKey: key === "Ctrl+Enter",
+                  bubbles: true,
+                  composed: true,
+                  cancelable: true
+                }
               );
               if (target.dispatchEvent(event) && this.task.typing && key.length === 1)
                 this.view.dispatch(this.view.state.replaceSelection(key));
@@ -6330,6 +8459,9 @@ var require_tutorial = __commonJS({
         this.source.setText(
           [
             this.session.note,
+            ...(this.session.samples || []).map(
+              (f) => f.path + " " + f.aliases.join(" ") + " \u2192 " + f.body
+            ),
             ...Object.entries(this.session.library.notes).filter(([, a]) => a.length).map(
               ([k, a]) => k.slice(2) + "\n" + a.map((x) => x.alias + " \u2192 " + x.body).join("\n")
             )
@@ -6394,8 +8526,8 @@ var require_tutorial = __commonJS({
         el.createDiv({
           cls: "ns-lab-copy",
           text: t2(
-            "\u53EF\u5728\u300C\u7D20\u6750\u7BA1\u7406\u300D\u9009\u62E9\u9ED8\u8BA4\u7B14\u8BB0\u3002\u5DF2\u5E94\u7528\u7684\u8BBE\u7F6E\u4F1A\u4FDD\u7559\uFF0C\u7EC3\u4E60\u5185\u5BB9\u4E0D\u4F1A\u5199\u5165\u7B14\u8BB0\u3002",
-            "Choose a note under Library. Applied preferences are saved, practice text is discarded."
+            "\u53EF\u5728\u300C\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0\u300D\u9009\u62E9\u6216\u65B0\u5EFA\u7B14\u8BB0\u3002\u5DF2\u5E94\u7528\u7684\u8BBE\u7F6E\u4F1A\u4FDD\u7559\uFF0C\u7EC3\u4E60\u5185\u5BB9\u4E0D\u4F1A\u5199\u5165\u7B14\u8BB0\u3002",
+            "Choose a note under Default note. Applied preferences are saved, practice text is discarded."
           )
         });
         const row = el.createDiv({ cls: "practice-actions" });
@@ -6414,6 +8546,7 @@ var require_tutorial = __commonJS({
 });
 
 // src/main.js
+var { prepare } = require_search();
 var { editHeading, removeHeading } = require_headings();
 var { EditSnippetModal } = require_edit_modal();
 var {
@@ -6439,6 +8572,7 @@ var { SnippetMenu, activationCommands } = require_menu();
 var { SnippetSettings } = require_settings();
 var config = require_config();
 var rules = require_sources();
+var { enabled } = require_features();
 var { PracticeModal } = require_tutorial();
 var { language, t } = require_language();
 module.exports = class NoteSnippets extends Plugin {
@@ -6473,7 +8607,7 @@ module.exports = class NoteSnippets extends Plugin {
         const owner = this.editorFile(
           editor.cm ?? this.currentMenu(true)?.view
         );
-        if (owner && this.settings.advanced)
+        if (owner && enabled(this.settings, "local"))
           menu.addItem(
             (item) => item.setTitle(
               owner.canvas ? t("\u6536\u5F55\u5230\u672C\u767D\u677F", "Save to this canvas") : t("\u6536\u5F55\u5230\u672C\u7BC7", "Save to this note")
@@ -6545,7 +8679,10 @@ module.exports = class NoteSnippets extends Plugin {
         this.scheduleSave();
         const box = document.createDocumentFragment();
         const text = document.createElement("div");
-        text.textContent = this.manifest.name + " \xB7 " + t("\u53EF\u5728\u7EC3\u4E60\u4E2D\u8BBE\u7F6E\u81EA\u5DF1\u7684\u89E6\u53D1\u7B26", "Set your triggers as you practice");
+        text.textContent = this.manifest.name + " \xB7 " + t(
+          "\u4ECE\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0\u5F00\u59CB\uFF0C\u7EC3\u4E60\u63D2\u5165\u548C\u6536\u5F55",
+          "Practice inserting and saving snippets in one note"
+        );
         box.append(text);
         const start = document.createElement("button");
         start.textContent = t("\u5F00\u59CB\u5165\u95E8\u7EC3\u4E60", "Start practice");
@@ -6567,7 +8704,7 @@ module.exports = class NoteSnippets extends Plugin {
         "Save selection to current note or canvas"
       ),
       checkCallback: (checking) => {
-        if (!this.settings.advanced) return false;
+        if (!enabled(this.settings, "local")) return false;
         const menu = this.currentMenu(true);
         if (!menu) return false;
         const owner = this.editorFile(menu.view);
@@ -6592,7 +8729,7 @@ module.exports = class NoteSnippets extends Plugin {
   bindings() {
     return [
       ...activationCommands,
-      ...profiles(this.settings).slice(2).map((p) => ["profile-" + p.id, p.name, p.name, p.id])
+      ...profiles(this.settings).slice(2).map((p) => ["profile-" + p.id, p.zh ?? p.name, p.en ?? p.name, p.id])
     ];
   }
   bindCommands() {
@@ -6676,7 +8813,7 @@ module.exports = class NoteSnippets extends Plugin {
       }), 900);
   }
   used(entry, path) {
-    if (!entry?.key || this.settings.advanced === false || this.settings.track === false)
+    if (!entry?.key || !enabled(this.settings, "custom") || this.settings.track === false)
       return;
     recordUse(this.library, entry.key, path);
     this.scheduleSave();
@@ -6726,7 +8863,18 @@ module.exports = class NoteSnippets extends Plugin {
       forget(this.library, entry.key);
       this.scheduleSave();
     }
-    this.publishIndex();
+    this.refreshLocalMenus();
+  }
+  // Local entries are composed at query time. Keep the shared index and cached folder tree.
+  refreshLocalMenus() {
+    for (const menu of this.menus)
+      if (menu.from !== null) {
+        menu.lastQuery = null;
+        menu.schedule();
+      }
+  }
+  canPromote(row) {
+    return !!row.entry?.localId && !!this.settings.source && !!this.app.vault.getFileByPath(this.settings.source);
   }
   async promote(row) {
     const e = row.entry;
@@ -6769,6 +8917,8 @@ module.exports = class NoteSnippets extends Plugin {
     return file?.extension === "md" ? rules.reason(s, file.path, () => this.tagged(file, s.sourceTag)) : "";
   }
   isSource(file) {
+    if (!enabled(this.settings, "multi"))
+      return file?.extension === "md" && file.path === this.settings.source;
     const match = this.sourceReason(file);
     return !!match && match !== "excluded";
   }
@@ -6794,7 +8944,8 @@ module.exports = class NoteSnippets extends Plugin {
       }
       for (const m of this.menus) m.close();
       this.bindCommands();
-      if (backup) await this.reloadIndex();
+      if (backup || enabled(prev, "multi") !== enabled(next, "multi"))
+        await this.reloadIndex();
     } finally {
       this.configBusy = false;
     }
@@ -6822,7 +8973,6 @@ module.exports = class NoteSnippets extends Plugin {
         Object.entries(stats).filter(([id]) => !keys.has(id))
       );
     await this.replaceConfig({ ...this.settings, library: { notes, usage } });
-    this.publishIndex();
   }
   publishIndex() {
     if (this.tagBusy) {
@@ -6839,7 +8989,6 @@ module.exports = class NoteSnippets extends Plugin {
         for (const row of indexed[k]) index[k].push(row);
     }
     index.shortcuts.sort((a, b) => b.alias.length - a.alias.length);
-    for (const e of index.entries) e.key = entryKey(e);
     this.index = index;
     for (const menu of this.menus) menu.schedule();
   }
@@ -6849,14 +8998,14 @@ module.exports = class NoteSnippets extends Plugin {
       return;
     }
     const previous = this.sources.get(file);
-    if (data !== void 0 && previous?.text === data && !previous.reading)
+    if (data !== void 0 && previous?.path === file.path && previous?.text === data && !previous.reading)
       return;
     const record = { indexed: previous?.indexed, reading: true };
     this.sources.set(file, record);
     try {
       const text = data ?? await this.app.vault.cachedRead(file);
       if (this.sources.get(file) !== record) return;
-      if (previous?.text === text && !previous.reading) {
+      if (previous?.path === file.path && previous?.text === text && !previous.reading) {
         this.sources.set(file, previous);
         return;
       }
@@ -6864,7 +9013,12 @@ module.exports = class NoteSnippets extends Plugin {
       const indexed = {};
       for (const k of ["entries", "headings", "shortcuts"])
         indexed[k] = parsed[k].map((row) => ({ ...row, source: file }));
-      this.sources.set(file, { text, indexed });
+      for (const e of indexed.entries) {
+        prepare(e);
+        e.key = entryKey(e);
+      }
+      for (const h of indexed.headings) prepare(h);
+      this.sources.set(file, { text, indexed, path: file.path });
     } catch (error) {
       if (this.sources.get(file) !== record) return;
       this.sources.delete(file);
@@ -6875,11 +9029,23 @@ module.exports = class NoteSnippets extends Plugin {
   async reloadIndex() {
     const generation = this.reloadId = (this.reloadId || 0) + 1;
     const vault = this.app.vault, s = this.settings;
-    const files = (s.sourceTag || s.include?.length || s.sourceMode === "all" ? vault.getMarkdownFiles() : [vault.getFileByPath(s.source)].filter(Boolean)).filter((f) => this.isSource(f));
+    const files = (enabled(s, "multi") && (s.sourceTag || s.include?.length || s.sourceMode === "all") ? vault.getMarkdownFiles() : [vault.getFileByPath(s.source)].filter(Boolean)).filter((f) => this.isSource(f));
     this.sources.clear();
-    let cursor = 0;
+    let cursor = 0, lastYield = Date.now(), pause;
     const worker = async () => {
       while (generation === this.reloadId && cursor < files.length) {
+        if (!pause && Date.now() - lastYield > 16)
+          pause = new Promise(
+            (resolve) => setTimeout(() => {
+              lastYield = Date.now();
+              pause = null;
+              resolve();
+            }, 0)
+          );
+        if (pause) {
+          await pause;
+          continue;
+        }
         const file = files[cursor++];
         if (vault.getFileByPath(file.path) === file)
           await this.refreshFile(file, void 0, false);

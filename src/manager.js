@@ -55,22 +55,92 @@ function pages(el, items, render) {
   }
   more();
 }
+// Display a bounded window over a snapshot. Filtering never changes the operation.
+function previewList(el, lines, review = false) {
+  const size = 60,
+    many = lines.length > size;
+  let offset = 0,
+    visible = lines,
+    input,
+    count,
+    prev,
+    next;
+  if (many) {
+    const controls = bar(el);
+    controls.addClass("ns-review-nav");
+    input = search(
+      controls,
+      review
+        ? t("筛选预览，不改变应用范围", "Filter preview only")
+        : t("筛选路径", "Filter paths"),
+    );
+    const nav = controls.createDiv({ cls: "ns-review-pages" });
+    const page = (n) => {
+      offset += n * size;
+      paint();
+    };
+    prev = button(
+      nav,
+      t("上一页", "Previous"),
+      () => page(-1),
+      null,
+      "ns-link",
+    );
+    count = nav.createSpan({ attr: { "aria-live": "polite" } });
+    next = button(nav, t("下一页", "Next"), () => page(1), null, "ns-link");
+    input.oninput = () => {
+      const q = input.value.trim().toLowerCase();
+      visible = q ? lines.filter((v) => v.toLowerCase().includes(q)) : lines;
+      offset = 0;
+      paint();
+    };
+  }
+  const list = el.createDiv({ cls: "ns-list ns-review-list" });
+  function paint() {
+    const end = Math.min(visible.length, offset + size);
+    list.empty();
+    if (many) {
+      prev.disabled = offset === 0;
+      next.disabled = end === visible.length;
+      count.setText(
+        (visible.length ? offset + 1 : 0) + "–" + end + " / " + visible.length,
+      );
+    }
+    if (!visible.length) help(list, t("暂无匹配项", "Nothing to show"));
+    const fragment = el.ownerDocument.createDocumentFragment();
+    for (let i = offset; i < end; i++) {
+      const div = el.ownerDocument.createElement("div");
+      div.className = "ns-review-line";
+      div.textContent = visible[i];
+      fragment.append(div);
+    }
+    list.append(fragment);
+    list.scrollTop = 0;
+  }
+  paint();
+}
 class Review extends Modal {
   constructor(p, title, desc, lines, label, apply, danger) {
     super(p.app);
     Object.assign(this, { caption: title, desc, lines, label, apply, danger });
   }
   onOpen() {
+    this.modalEl.addClass("ns-review-dialog");
     this.setTitle(this.caption);
     const el = this.contentEl;
     el.addClass("ns-settings");
     help(el, this.desc);
-    const list = el.createDiv({ cls: "ns-list" });
-    pages(list, this.lines, (line) =>
-      list.createDiv({ cls: "ns-review-line", text: line }),
-    );
+    previewList(el, this.lines, true);
     const msg = help(el, ""),
       row = bar(el);
+    row.addClass("ns-review-actions");
+    if (this.lines.length > 60)
+      row.createEl("small", {
+        text:
+          t("操作范围共 ", "Applies to all ") +
+          this.lines.length +
+          t(" 项", " items"),
+      });
     const cancel = button(row, t("取消", "Cancel"), () => this.close());
     const confirm = button(
       row,
@@ -97,35 +167,6 @@ function review(...args) {
 }
 function draw(tab, el) {
   const s = tab.plugin.settings;
-  const options = [
-    ["default", t("默认笔记", "Default")],
-    ["rules", t("来源规则", "Sources")],
-    ["tags", t("批量标签", "Tags")],
-  ];
-  if (s.advanced) options.push(["local", t("临时素材", "Local")]);
-  if (!options.some(([id]) => id === tab.collection))
-    tab.collection = "default";
-  const nav = el.createDiv({ cls: "ns-advanced-nav" });
-  for (const [id, name] of options) {
-    const b = button(nav, name, () => {
-      tab.collection = id;
-      tab.show("source");
-    });
-    b.dataset.collection = id;
-    if (id === tab.collection) b.setAttribute("aria-current", "page");
-  }
-  if (tab.collection === "rules") {
-    drawRules(tab, el);
-    return;
-  }
-  if (tab.collection === "tags") {
-    drawTags(tab, el);
-    return;
-  }
-  if (tab.collection === "local") {
-    drawLocal(tab, el);
-    return;
-  }
   tab.drawSources(el);
   const entries = tab.plugin.index.entries.filter(
     (e) => e.source.path === s.source,
@@ -670,7 +711,7 @@ function welcome(tab, el) {
   const row = el.createDiv({ cls: "ns-advanced-intro" });
   const left = row.createDiv();
   left.createEl("strong", {
-    text: t("边练习，边设置自己的按键", "Set up while you practice"),
+    text: t("从一篇素材笔记开始", "Start with one snippet note"),
   });
   help(
     left,
@@ -849,4 +890,17 @@ function configPanel(tab, el) {
     "ns-link",
   );
 }
-module.exports = { draw, welcome, configPanel };
+module.exports = {
+  drawRules,
+  drawTags,
+  drawLocal,
+  review,
+  select,
+  search,
+  check,
+  pages,
+  draw,
+  welcome,
+  configPanel,
+  previewList,
+};

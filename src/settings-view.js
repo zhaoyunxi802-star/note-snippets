@@ -57,8 +57,15 @@ function exampleFor(plugin) {
 function readOnlyDemo(tab, el, sample) {
   const p = tab.plugin,
     s = p.settings,
-    example = !p.index.entries.length;
-  let provider = p;
+    ordinary =
+      s.quickOnly && s.source
+        ? p.sources.get(p.app.vault.getFileByPath(s.source))?.indexed
+        : p.index,
+    example = !ordinary?.entries.length;
+  let provider =
+    ordinary && ordinary !== p.index
+      ? Object.assign(Object.create(p), { index: ordinary })
+      : p;
   if (example) {
     const index = indexNote(sample);
     for (const k of ["entries", "headings", "shortcuts"])
@@ -76,7 +83,7 @@ function readOnlyDemo(tab, el, sample) {
       : t("使用当前素材 · 不记录操作", "Your snippets · Preview only"),
   });
   const help = box.createDiv({ cls: "ns-help" });
-  const route = profiles(s)[0],
+  const route = { ...profiles(s)[0], source: "all" },
     toggle = keysFor(s, route).toggle,
     prefix = s.characterTriggers ? s.trigger : "";
   help.setText(
@@ -312,29 +319,18 @@ function home(tab, el, sample) {
   name.createDiv({
     cls: "ns-help",
     text: has
-      ? t("已加载 ", "Loaded ") +
-        p.index.entries.length +
-        t(" 条通用素材，来自 ", " snippets from ") +
-        p.sources.size +
-        t(" 篇笔记", p.sources.size === 1 ? " note" : " notes")
+      ? t("默认笔记 · ", "Default note · ") +
+        p.index.entries.filter((e) => e.source.path === s.source).length +
+        t(" 条素材", " snippets")
       : t(
-          p.index.entries.length
-            ? "已从标签来源加载 " +
-                p.index.entries.length +
-                " 条素材。选择默认笔记后即可收录。"
-            : "先用示例试搜，准备好后再连接自己的笔记。",
-          p.index.entries.length
-            ? "Loaded " +
-                p.index.entries.length +
-                " snippets from tagged notes. Choose a note to save new ones."
-            : "Try a sample below or connect a note.",
+          "先用示例试搜，准备好后再连接自己的笔记。",
+          "Try a sample below or connect a note.",
         ),
   });
   button(
     summary,
-    has ? t("管理来源", "Sources") : t("选择笔记", "Choose note"),
+    has ? t("更换笔记", "Change note") : t("选择笔记", "Choose note"),
     () => {
-      tab.collection = "default";
       tab.show("source");
     },
     "folder-open",
@@ -410,7 +406,7 @@ function shell(tab, el) {
   nav.setAttribute("aria-label", "Note Snippets");
   const tabs = [
     ["home", "house", t("概览", "Overview")],
-    ["source", "files", t("素材管理", "Library")],
+    ["source", "files", t("默认素材笔记", "Default note")],
     ["typing", "keyboard", t("按键与编辑", "Controls")],
     ["advanced", "layers", t("高级功能", "Advanced")],
   ];

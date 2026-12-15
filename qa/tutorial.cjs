@@ -108,7 +108,9 @@ const wait = () => new Promise((r) => setTimeout(r, 10));
 async function key(k) {
   const node = modal.menu.pickTarget || modal.view.contentDOM;
   const e = new win.KeyboardEvent("keydown", {
-    key: k,
+    key: k.replace(/^(Alt|Ctrl)\+/, ""),
+    ctrlKey: k.startsWith("Ctrl+"),
+    altKey: k.startsWith("Alt+"),
     bubbles: true,
     cancelable: true,
     composed: true,
@@ -136,6 +138,62 @@ async function fill() {
   assert.ok(modal.menu.rows.length, modal.task.title + " shows no results");
 }
 async function run() {
+  {
+    const { BindModal } = require("../src/bind-slot");
+    const { migrate } = require("../src/config");
+    const entry = { body: "alpha", key: "a" };
+    const sandbox = {
+      app: {},
+      settings: migrate({ advanced: true }, "test"),
+      index: { entries: [entry] },
+      replaceConfig: async (s) => {
+        sandbox.settings = s;
+      },
+    };
+    const dialog = () => {
+      const d = new BindModal(sandbox, entry, () => {});
+      d.modalEl = document.body.createDiv();
+      d.contentEl = d.modalEl.createDiv();
+      d.setTitle = () => {};
+      d.close = () => d.modalEl.remove();
+      d.onOpen();
+      return d;
+    };
+    const hit = (el, key, opts = {}) =>
+      el.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...opts,
+        }),
+      );
+    let d = dialog(),
+      field = d.contentEl.querySelector("[data-slot]");
+    assert.equal(document.activeElement, field);
+    field.value = "a";
+    hit(field, "Enter", { isComposing: true });
+    assert.equal(sandbox.settings.profiles.length, 0);
+    hit(field, "Enter");
+    await wait();
+    assert.equal(sandbox.settings.profiles[0].trigger, ";;");
+    sandbox.settings.compactEditor = true;
+    d = dialog();
+    field = d.contentEl.querySelector("[data-slot]");
+    hit(field, "ArrowDown");
+    assert.equal(d.contentEl.querySelector("select").value, "");
+    field.value = "%% b";
+    hit(field, "Enter");
+    await wait();
+    assert.equal(sandbox.settings.profiles[1].trigger, "%%");
+    d = dialog();
+    field = d.contentEl.querySelector("[data-slot]");
+    hit(field, "Escape");
+    assert(!field.isConnected);
+    console.log(
+      "Keyboard binding, compact entry, profile selection, IME and cancel OK",
+    );
+  }
   modal.onOpen();
   for (let i = 0; i < 5; i++) {
     if (i === 4) {
@@ -150,6 +208,13 @@ async function run() {
     complete();
   }
   console.log("Basic 5 OK");
+  modal.start("routes");
+  for (let i = 0; i < 5; i++) {
+    await fill();
+    for (const k of modal.task.keys ?? ["Enter"]) await key(k);
+    complete();
+  }
+  console.log("Scopes, alias, directory and local practice OK");
   modal.catalogView();
   for (const id of ["local", "canvas", "rank", "pick", "slots", "nest"]) {
     button('[data-lesson="' + id + '"]').click();
@@ -178,7 +243,7 @@ async function run() {
     }
     console.log(id + " OK");
   }
-  assert.equal(modal.completed.size, 6);
+  assert.equal(modal.completed.size, 7);
   modal.start("slots");
   button('[data-bind="a"]').click();
   await fill();
@@ -243,7 +308,7 @@ async function run() {
   await key("Enter");
   const opts = modal.contentEl.querySelectorAll(".ns-custom input");
   assert.equal(opts.length, 2);
-  opts[0].value = ";;;";
+  opts[0].value = "bad key";
   button(".ns-custom button.mod-cta").click();
   await wait();
   assert.equal(modal.stage, 0);
@@ -279,6 +344,7 @@ async function run() {
   await key(" ");
   assert.equal(button(".ns-custom"), null);
   p.settings.advanced = true;
+  p.settings.modules = { custom: true, local: true, multi: true };
   modal.start("local");
   await fill();
   await key("Enter");
@@ -321,6 +387,24 @@ async function run() {
     }
   }
   assert.equal(p.settings.progress.done.length, 6);
+  modal.start("routes");
+  for (let i = 0; i < 5; i++) {
+    await fill();
+    for (const k of modal.task.keys ?? ["Enter"]) await key(k);
+    assert.ok(modal.passed);
+    if (button(".ns-custom")) {
+      assert.equal(i, 0);
+      button(".ns-custom .mod-cta").click();
+      await wait();
+    } else complete();
+    if (i === 1) {
+      modal.start("routes");
+      assert.equal(modal.stage, 2);
+    }
+  }
+  assert.equal(p.settings.vaultTrigger, "");
+  assert.equal(p.settings.locationTrigger, "//@");
+  assert.equal(p.settings.progress.done.length, 7);
   assert.equal(p.settings.profiles.length, 1);
   assert.equal(p.settings.keys.next, "a");
   assert.equal(p.settings.primary.sort, "smart");

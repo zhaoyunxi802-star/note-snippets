@@ -28,32 +28,11 @@ function label(binding, mac = false) {
     .filter(Boolean)
     .join(mac ? "" : " + ");
 }
-function listCommands(plugin) {
-  const s = plugin.settings;
-  const rows = plugin.bindings().map(([id, zh, en]) => ({ id, zh, en }));
-  rows.push(
-    { id: "start-tutorial", zh: "开始入门练习", en: "Start guided practice" },
-    {
-      id: "capture-local",
-      zh: "收录选区到本篇或本白板",
-      en: "Save selection to current note or canvas",
-      advanced: !s.advanced,
-    },
-  );
-  for (const profile of s.profiles) {
-    if (s.advanced && profile.enabled !== false) continue;
-    rows.push({
-      id: "profile-" + profile.id,
-      zh: profile.name,
-      en: profile.name,
-      disabled: true,
-      advanced: !s.advanced,
-    });
-  }
-  return rows.map((row) => {
-    const command = plugin.manifest.id + ":" + row.id;
-    return { ...row, command, bindings: readBindings(plugin.app, command) };
-  });
+function describeShortcut(plugin, id, mac = false) {
+  const command = plugin.manifest.id + ":" + id;
+  const captions =
+    readBindings(plugin.app, command)?.map((k) => label(k, mac)) || [];
+  return { command, captions };
 }
 function openHotkeys(plugin, command) {
   const { setting, commands } = plugin.app;
@@ -67,4 +46,39 @@ function openHotkeys(plugin, command) {
   target.searchComponent?.setValue?.(name);
   return true;
 }
-module.exports = { readBindings, label, listCommands, openHotkeys };
+function shortcutButton(plugin, setting, id) {
+  const { Platform, Notice } = require("obsidian"),
+    { t } = require("./language");
+  const { command, captions } = describeShortcut(
+    plugin,
+    id,
+    Platform?.isMacOS || Platform?.isIosApp,
+  );
+  const text = captions[0] || t("设置快捷键", "Set hotkey");
+  setting.settingEl.dataset.command = command;
+  setting.settingEl.addClass("ns-shortcut-line");
+  setting.addButton((b) => {
+    b.setButtonText(
+      text + (captions.length > 1 ? " +" + (captions.length - 1) : "") + " ↗",
+    );
+    b.buttonEl.title =
+      captions.join(" / ") ||
+      t("在 Obsidian 快捷键设置中修改", "Edit in Obsidian hotkeys");
+    b.onClick(() => {
+      try {
+        if (openHotkeys(plugin, command)) return;
+      } catch {}
+      new Notice(
+        t("请在设置 → 快捷键中搜索 ", "In Settings → Hotkeys search for ") +
+          plugin.manifest.name,
+      );
+    });
+  });
+}
+module.exports = {
+  shortcutButton,
+  readBindings,
+  label,
+  describeShortcut,
+  openHotkeys,
+};

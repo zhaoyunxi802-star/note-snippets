@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const {
   label,
   readBindings,
-  listCommands,
+  describeShortcut,
   openHotkeys,
 } = require("../src/hotkeys");
 const { migrate, decode, encode, validTriggers } = require("../src/config");
@@ -47,7 +47,7 @@ test("show all shortcuts, respect explicit removal and handle an unavailable man
   assert.equal(label(a, true), "⌘⇧A");
   assert.equal(readBindings({}, "x"), null);
 });
-test("read custom and paused profiles in current plugin namespace and filter the native tab", () => {
+test("show only the requested inline shortcut in the plugin namespace and filter the native tab", () => {
   let filter = "";
   const plugin = {
     manifest: { id: "preview" },
@@ -73,9 +73,9 @@ test("read custom and paused profiles in current plugin namespace and filter the
       },
     },
   };
-  const list = listCommands(plugin);
-  assert.equal(list[0].bindings.length, 1);
-  assert.equal(list.at(-1).disabled, true);
-  assert.equal(openHotkeys(plugin, list[0].command), true);
+  const { command, captions } = describeShortcut(plugin, "profile-a");
+  assert.deepEqual(captions, ["Ctrl + X"]);
+  assert.deepEqual(describeShortcut(plugin, "profile-b").captions, []);
+  assert.equal(openHotkeys(plugin, command), true);
   assert.equal(filter, "Test: A");
 });

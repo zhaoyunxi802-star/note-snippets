@@ -5,8 +5,15 @@ const {
   Notice,
   normalizePath,
 } = require("obsidian");
-const { Platform } = require("obsidian");
-const { label, listCommands, openHotkeys } = require("./hotkeys");
+const { shortcutButton } = require("./hotkeys");
+const { enabled, toggleModule, changeBase } = require("./features");
+const triggerCommands = {
+  trigger: "search-snippets",
+  browseTrigger: "browse-snippet-headings",
+  hereTrigger: "profile-nsHere",
+  locationTrigger: "profile-nsLocation",
+  vaultTrigger: "profile-nsVault",
+};
 const { shell, home, section, button, keys, icon } = require("./settings-view");
 const { language, t } = require("./language");
 const exampleZh = require("../examples/常用片段示例.md");
@@ -52,6 +59,8 @@ class SnippetSettings extends PluginSettingTab {
       this.drawGuide();
       this.sourceInfo();
     }
+    if (this.page === "advanced" && this.summary?.isConnected)
+      this.sourceInfo();
     if (this.page === "typing") this.keyHints();
   }
   async createSample() {
@@ -90,7 +99,7 @@ class SnippetSettings extends PluginSettingTab {
     const setting = new Setting(this.pane).setName(name).setDesc(description);
     setting.settingEl.dataset.option = key;
     setting.addText((input) => {
-      if (key === "trigger" || key === "browseTrigger")
+      if (key === "trigger" || key.endsWith("Trigger"))
         input.setPlaceholder(t("留空仅用命令", "Command only"));
       input.setValue(this.plugin.settings[key]);
       input.inputEl.addEventListener("change", async () => {
@@ -104,9 +113,26 @@ class SnippetSettings extends PluginSettingTab {
         const normalized =
           key === "sourceTag" && value ? "#" + value.replace(/^#/, "") : value;
         input.setValue(normalized);
+        if (key === "trigger" && normalized !== this.plugin.settings.trigger) {
+          const next = changeBase(this.plugin.settings, normalized);
+          try {
+            await this.plugin.replaceConfig(next);
+            const linked = this.containerEl.querySelector(
+              '[data-option="browseTrigger"] input',
+            );
+            if (linked) linked.value = next.browseTrigger;
+            this.keyHints();
+          } catch (e) {
+            new Notice(e.message);
+            input.setValue(this.plugin.settings.trigger);
+          }
+          return;
+        }
         await this.save(key, normalized);
       });
     });
+    if (triggerCommands[key])
+      shortcutButton(this.plugin, setting, triggerCommands[key]);
   }
 
   show(id) {
@@ -135,6 +161,15 @@ class SnippetSettings extends PluginSettingTab {
   sourceInfo() {
     const p = this.plugin;
     this.summary.empty();
+    if (this.page === "source") {
+      this.summary.createSpan({
+        text: p.settings.source
+          ? p.index.entries.filter((e) => e.source.path === p.settings.source)
+              .length + t(" 条素材", " snippets")
+          : t("尚未选择默认笔记", "No default note"),
+      });
+      return;
+    }
     const n = p.sources.size;
     this.summary.createSpan({
       text:
@@ -147,14 +182,25 @@ class SnippetSettings extends PluginSettingTab {
     if (n) {
       const list = this.summary.createEl("details", { cls: "ns-sources-list" });
       list.createEl("summary", { text: t("查看笔记", "View sources") });
-      for (const f of p.sources.keys()) list.createEl("div", { text: f.path });
+      list.addEventListener(
+        "toggle",
+        () => {
+          if (!list.open) return;
+          const holder = list.createDiv();
+          manager.previewList(
+            holder,
+            Array.from(p.sources.keys(), (f) => f.path),
+          );
+        },
+        { once: true },
+      );
     }
   }
   drawSources(el) {
     const p = this.plugin;
     section(
       el,
-      t("通用素材", "Shared snippets"),
+      t("默认素材笔记", "Default note"),
       t("在所有笔记中都能调用", "Available across this vault"),
     );
     this.summary = el.createDiv({ cls: "ns-source-summary" });
@@ -277,77 +323,6 @@ class SnippetSettings extends PluginSettingTab {
     ]);
     hint(t("浏览", "Browse"), [...action(s.browseTrigger), "↓", accept]);
   }
-  drawHotkeys(el) {
-    const p = this.plugin,
-      rows = listCommands(p);
-    const count = rows.filter((r) => r.bindings?.length).length;
-    const head = section(
-      el,
-      t("快捷键", "Hotkeys"),
-      rows.every((r) => r.bindings !== null)
-        ? t("已设置 ", "Assigned ") + count + " / " + rows.length
-        : "",
-    );
-    head.addClass("ns-hotkey-title");
-    el.createDiv({
-      cls: "ns-help",
-      text: t(
-        "点击命令，在 Obsidian 快捷键设置中添加或修改。",
-        "Select a command to edit its hotkeys in Obsidian.",
-      ),
-    });
-    const list = el.createDiv({ cls: "ns-hotkeys" });
-    for (const row of rows) {
-      const name = t(row.zh, row.en);
-      const b = button(
-        list,
-        "",
-        () => {
-          try {
-            if (openHotkeys(p, row.command)) return;
-          } catch {}
-          new Notice(
-            t(
-              "请在「设置 → 快捷键」搜索 ",
-              "In Settings → Hotkeys, search for ",
-            ) +
-              p.manifest.name +
-              ": " +
-              name,
-          );
-        },
-        "",
-        "ns-hotkey-row",
-      );
-      b.dataset.command = row.command;
-      const info = b.createSpan({ cls: "ns-command" });
-      info.createSpan({ text: name });
-      if (row.advanced || row.disabled)
-        info.createEl("small", {
-          text: row.advanced
-            ? t("需启用高级功能", "Requires Advanced")
-            : t("方案已停用", "Profile disabled"),
-        });
-      b.disabled = !!row.disabled;
-      const value = b.createSpan({ cls: "ns-bindings" });
-      if (row.bindings?.length)
-        keys(
-          value,
-          row.bindings.map((k) =>
-            label(k, Platform?.isMacOS || Platform?.isIosApp),
-          ),
-        );
-      else
-        value.createSpan({
-          text:
-            row.bindings === null
-              ? t("无法读取", "Unavailable")
-              : t("未设置", "Unassigned"),
-        });
-      if (!row.disabled) icon(b, "chevron-right");
-    }
-  }
-
   drawTyping(el) {
     const p = this.plugin;
     section(el, t("打开候选", "Open suggestions"));
@@ -370,8 +345,8 @@ class SnippetSettings extends PluginSettingTab {
       .setName(t("中英文标点均可触发", "Match Chinese and English triggers"))
       .setDesc(
         t(
-          "例如 ;;、；； 或 ;； 都能打开同一菜单。适用于搜索、分组、本篇收录和自定义方案，仅匹配触发符。",
-          "For example, ;;, ；； and ;； open the same menu. Applies to search, groups, local capture and profiles. Only the trigger is matched.",
+          "例如 ;;、；； 或 ;； 都能打开同一菜单。只匹配触发字符，保留素材原文。",
+          "For example, ;;, ；； and ;； open the same menu. Only the trigger is matched.",
         ),
       )
       .addToggle((b) =>
@@ -395,8 +370,8 @@ class SnippetSettings extends PluginSettingTab {
       "trigger",
       t("搜索素材", "Search trigger"),
       t(
-        "接着输入原文或别名。留空可单独关闭此字符入口。",
-        "Follow with text or an alias. Leave blank to use only a command or hotkey.",
+        "输入原文或别名。改动时默认入口会跟随，已自定义的入口保持原样。留空仅关闭此项。",
+        "Search by text or alias. Stock triggers follow changes. Custom triggers stay fixed. Blank disables this trigger only.",
       ),
       (v) => this.triggerError("trigger", v),
     );
@@ -424,7 +399,7 @@ class SnippetSettings extends PluginSettingTab {
             )
           : "",
     );
-    this.drawHotkeys(el);
+
     section(el, t("确认与编辑", "Insert and edit"));
     new Setting(el)
       .setName(t("候选确认键", "Accept suggestion"))
@@ -460,7 +435,7 @@ class SnippetSettings extends PluginSettingTab {
       .setDesc(
         t(
           "首次点击选中删除，再点一次或按 Enter 确认。Esc 取消。",
-          "Right selects Delete. Enter confirms once; Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms.",
+          "Press Right twice to select Delete. Enter confirms. Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms.",
         ),
       )
       .addToggle((b) =>
@@ -474,7 +449,22 @@ class SnippetSettings extends PluginSettingTab {
       text: t("候选按键与占位符速查", "Selection keys and fields"),
     });
     for (const [label, action] of [
-      ["→  Enter", t("删除选中的素材", "Delete selected snippet")],
+      ["→  Enter", t("编辑选中的可写素材", "Edit writable item")],
+      ["→  →  Enter", t("删除选中的可写素材", "Delete writable item")],
+      [
+        "← / Alt + ↑",
+        t(
+          "返回上一级，保留原来的查询和选择",
+          "Back to the previous search and selection",
+        ),
+      ],
+      [
+        "Ctrl + Shift + E",
+        t(
+          "编辑当前素材，Ctrl/⌘ + Enter 保存",
+          "Edit item. Ctrl/⌘ + Enter saves",
+        ),
+      ],
       [
         "Tab",
         t(
@@ -503,8 +493,8 @@ class SnippetSettings extends PluginSettingTab {
     intro.createDiv({
       cls: "ns-help",
       text: t(
-        "六项独立练习。选择「应用」才会修改按键与方案，可随时跳过。",
-        "Six lessons. Only Apply changes your preferences.",
+        "按需启用下方模块。关闭后保留设置和素材。练习使用独立示例。",
+        "Enable modules independently. Turning one off keeps its settings and snippets. Practice uses samples.",
       ),
     });
     button(
@@ -514,57 +504,187 @@ class SnippetSettings extends PluginSettingTab {
       "play",
       "mod-cta",
     );
-    new Setting(el)
-      .setName(t("启用高级功能", "Enable advanced features"))
-      .setDesc(
-        t(
-          "启用本篇和白板收录、智能排序、选择模式与触发方案。关闭后保留素材、方案与历史。",
-          "Enable local capture, smart order, selection mode and profiles. Turning this off keeps your data.",
-        ),
-      )
-      .addToggle((b) =>
-        b.setValue(p.settings.advanced).onChange(async (v) => {
-          const first = v && !p.settings.progress.advancedOffered;
-          if (first) p.settings.progress.advancedOffered = true;
-          await this.save("advanced", v);
-          p.bindCommands();
+    const nav = (field, items) => {
+      const current = this[field] || items[0][0],
+        row = el.createDiv({ cls: "ns-advanced-nav" });
+      if (field !== "sub") row.addClass("ns-secondary-nav");
+      for (const [id, label] of items) {
+        const b = button(row, label, () => {
+          this[field] = id;
           this.display();
-          if (first) p.openPractice("advanced");
+          this.containerEl
+            .querySelector('[data-sub="' + id + '"]')
+            ?.focus({ preventScroll: true });
+        });
+        b.dataset.sub = id;
+        if (id === current) b.setAttribute("aria-current", "page");
+      }
+      return current;
+    };
+    const current = nav("sub", [
+      ["profiles", t("自定义搜索", "Custom search")],
+      ["local", t("临时素材", "Local snippets")],
+      ["multi", t("多笔记搜索", "Multiple notes")],
+    ]);
+    const [key, name, desc, lesson] = {
+      profiles: [
+        "custom",
+        t("启用自定义搜索", "Enable custom search"),
+        t(
+          "调整候选排序、字母选择和固定键位。",
+          "Customize ranking, selection keys and bindings.",
+        ),
+        "rank",
+      ],
+      local: [
+        "local",
+        t("启用临时素材", "Enable local snippets"),
+        t(
+          "用同一个入口搜索和收录，范围限于当前笔记或整张白板。",
+          "Search and save within one note or canvas.",
+        ),
+        "local",
+      ],
+      multi: [
+        "multi",
+        t("启用多笔记搜索", "Enable multiple notes"),
+        t(
+          "按路径或别名锁定来源。关闭时只索引默认笔记。",
+          "Choose sources by path or alias. Off indexes only the default note.",
+        ),
+        "routes",
+      ],
+    }[current];
+    new Setting(el)
+      .setName(name)
+      .setDesc(desc)
+      .addToggle((b) =>
+        b.setValue(enabled(p.settings, key)).onChange(async (v) => {
+          const next = toggleModule(p.settings, key, v),
+            first = v && !next.progress.offered?.[key];
+          if (first)
+            next.progress = {
+              ...next.progress,
+              offered: { ...next.progress.offered, [key]: true },
+            };
+          try {
+            await p.replaceConfig(next);
+            this.display();
+            if (first) p.openPractice("advanced", lesson);
+          } catch (e) {
+            new Notice(e.message);
+            this.display();
+          }
         }),
       );
-    if (!p.settings.advanced) {
-      for (const [id, title, desc] of require("./lessons").topics(t)) {
-        const b = button(
-          el,
-          "",
-          () => p.openPractice("advanced", id),
-          "play",
-          "ns-topic-link",
-        );
-        const info = b.createSpan();
-        info.createEl("strong", { text: title });
-        info.createDiv({ cls: "ns-help", text: desc });
-      }
+    if (!enabled(p.settings, key)) {
+      button(
+        el,
+        t("先用示例练习", "Try a sample"),
+        () => p.openPractice("advanced", lesson),
+        "play",
+        "ns-link",
+      );
       return;
     }
-    const sections = [
-      [t("触发方案", "Profiles"), "profiles"],
-      [t("本篇与白板", "Local capture"), "local"],
-      [t("按键与排序记录", "Keys and usage"), "keys"],
-    ];
-    const nav = el.createDiv({ cls: "ns-advanced-nav" });
-    const current = this.sub || "profiles";
-    for (const [caption, id] of sections) {
-      const b = button(nav, caption, () => {
-        this.sub = id;
-        this.display();
-      });
-      b.dataset.sub = id;
-      if (current === id) b.setAttribute("aria-current", "page");
+    if (current === "profiles") {
+      const part = nav("customTab", [
+        ["plans", t("触发方案", "Profiles")],
+        ["keys", t("选择与排序", "Keys and ranking")],
+        ["bindings", t("绑键管理", "Key bindings")],
+      ]);
+      if (part === "bindings") return require("./batch-slots").render(this, el);
+      if (part === "keys") {
+        new Setting(el)
+          .setName(t("显示候选操作提示", "Show keyboard hints"))
+          .setDesc(
+            t(
+              "隐藏操作说明，保留可点击的按钮。",
+              "Hide explanatory hints while keeping controls.",
+            ),
+          )
+          .addToggle((b) =>
+            b
+              .setValue(p.settings.showHints !== false)
+              .onChange((v) => this.save("showHints", v)),
+          );
+        return require("./profile-ui").usageSettings(this, el);
+      }
+      return profileSettings(this, el);
     }
-    if (current === "profiles") return profileSettings(this, el);
-    if (current === "keys")
-      return require("./profile-ui").usageSettings(this, el);
+    if (current === "multi") {
+      this.textField(
+        "locationTrigger",
+        t("按路径搜索", "Find by path"),
+        t(
+          "空查询只看当前层。输入笔记名或别名可查子目录。回车打开目录或搜索笔记，← 返回。Ctrl/⌘ + 回车搜索整个目录。",
+          "Browse one level or type to search descendants. Enter opens a folder or searches a note. Left goes back. Ctrl/Cmd + Enter searches a folder.",
+        ),
+        (v) => this.triggerError("locationTrigger", v),
+      );
+      const all = new Setting(el)
+        .setName(t("查全部来源", "All sources"))
+        .setDesc(
+          t(
+            "也可以在搜索候选上点「查全部」。",
+            "Also available from the search menu.",
+          ),
+        );
+      shortcutButton(p, all, "profile-nsVault");
+      button(
+        el,
+        t("练习多笔记搜索", "Practice searching notes"),
+        () => p.openPractice("advanced", "routes"),
+        "play",
+        "ns-link",
+      );
+      new Setting(el)
+        .setName(t("日常搜索只查常用素材", "Keep everyday search focused"))
+        .setDesc(
+          t(
+            "查默认笔记和临时素材。未设默认笔记时查全部启用来源。",
+            "Search the default note and local snippets, or all sources without a default. Use All sources to expand this search.",
+          ),
+        )
+        .addToggle((b) =>
+          b
+            .setValue(p.settings.quickOnly)
+            .onChange((v) => this.save("quickOnly", v)),
+        );
+      this.summary = el.createDiv({ cls: "ns-source-summary" });
+      this.sourceInfo();
+      if (p.settings.vaultTrigger)
+        this.textField(
+          "vaultTrigger",
+          t("旧版全库触发符", "Legacy all-source trigger"),
+          t("留空移除。", "Clear to remove."),
+          (v) => this.triggerError("vaultTrigger", v),
+        );
+      if (
+        nav("multiTab", [
+          ["rules", t("来源规则", "Sources")],
+          ["tags", t("批量标签", "Batch tags")],
+        ]) === "tags"
+      )
+        return manager.drawTags(this, el);
+      return manager.drawRules(this, el);
+    }
+    button(
+      el,
+      t("练习临时收录", "Practice local capture"),
+      () => p.openPractice("advanced", "local"),
+      "play",
+      "ns-link",
+    );
+    this.textField(
+      "hereTrigger",
+      t("搜索与收录", "Search and save"),
+      t(
+        "输入内容，未找到时按回车收录。用分隔符添加别名。",
+        "Type a query. Press Enter to save a missing item. Append an alias with the separator.",
+      ),
+      (v) => this.triggerError("hereTrigger", v),
+    );
     section(el, t("仅本篇或本白板使用", "Note and canvas snippets"));
     el.createEl("p", {
       cls: "ns-help",
@@ -573,24 +693,24 @@ class SnippetSettings extends PluginSettingTab {
         "Right-click to save to this note or canvas. Text and Markdown cards share one canvas collection. Markdown cards also see their note’s snippets. Back up the plugin’s data.json to keep them.",
       ),
     });
-    this.textField(
-      "localTrigger",
-      t("本篇收录触发字符", "Local capture trigger (optional)"),
-      t(
-        "例如设为 --+，输入 --+内容" +
-          p.settings.aliasSeparator +
-          "别名 即可收录到当前笔记或白板。留空关闭。",
-        "For example, set --+ and type --+text" +
-          p.settings.aliasSeparator +
-          "alias to save locally. Blank disables it.",
-      ),
-      (v) => this.triggerError("localTrigger", v),
-    );
+    if (p.settings.localTrigger)
+      this.textField(
+        "localTrigger",
+        t("旧版收录入口", "Legacy capture trigger"),
+        t(
+          "已保留自定义入口，留空可移除。",
+          "Your old trigger still works. Clear to remove.",
+        ),
+        (v) => this.triggerError("localTrigger", v),
+      );
+    manager.drawLocal(this, el);
   }
   triggerError(key, value) {
     try {
       validTriggers(
-        { ...this.plugin.settings, [key]: value },
+        key === "trigger"
+          ? changeBase(this.plugin.settings, value)
+          : { ...this.plugin.settings, [key]: value },
         this.plugin.otherSettings(),
       );
       return "";

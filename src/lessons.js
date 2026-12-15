@@ -96,6 +96,15 @@ function lessons(t) {
 function topics(t) {
   return [
     [
+      "routes",
+      t("从多篇笔记找到一条素材", "Search across notes"),
+      t(
+        "先搜内容，或用笔记别名、文件夹锁定范围。",
+        "Search text first or narrow by alias or folder.",
+      ),
+      "folder-search",
+    ],
+    [
       "local",
       t("只在这篇笔记里用", "Keep it in this note"),
       t(
@@ -166,6 +175,77 @@ function challenges(t, id) {
     row.local &&
     row.term === "\\theta" &&
     row.alias === "th";
+  if (id === "routes") {
+    const note = t("代数", "algebra"),
+      folder = t("数学/", "Math/");
+    return [
+      task(
+        t("把常用输入留给双斜杠", "Start with favorites"),
+        t(
+          "输入 //set 并按回车。这里有三篇课程笔记，日常入口只查默认笔记和临时素材。",
+          "Type //set and press Enter. This route searches your default note and local captures.",
+        ),
+        "//set",
+        (a) => a.profile === "search" && a.row.body === "\\setminus",
+        t("可在下方决定日常搜索范围。", "Choose your everyday scope below."),
+      ),
+      task(
+        t("浏览根目录", "Browse one level at a time"),
+        t(
+          "输入 //@，只显示根目录下的文件夹和笔记。回车进入数学，再回车搜索第一讲，再回车插入 α。",
+          "Type //@ to list root items. Press Enter on Math, then Enter on Lecture one, then Enter to insert α.",
+        ),
+        "//@",
+        (a) => a.locations?.[0]?.startsWith(folder) && a.row.body === "\\alpha",
+        t("→ 进入目录，← 返回。", "Right opens a folder and Left goes back."),
+        { keys: ["Enter", "Enter", "Enter"] },
+      ),
+      task(
+        t("通过别名直接找笔记", "Find a note by alias"),
+        t(
+          "输入 //@代数，跨目录查找笔记别名。按回车搜索这篇笔记，再回车插入 α。",
+          "Type //@algebra to find a note by alias across folders. Enter searches this note, then Enter inserts α.",
+        ),
+        "//@" + note,
+        (a) => a.locations?.length === 1 && a.row.body === "\\alpha",
+        t(
+          "输入名称可搜索各层，留空只浏览当前层。",
+          "Type to search descendants. An empty query lists one level.",
+        ),
+        { keys: ["Enter", "Enter"] },
+      ),
+      task(
+        t("限定整个文件夹", "Scope a folder"),
+        t(
+          "输入 //@数学，按 → 查看子项，← 返回。Ctrl/⌘ + 回车搜索整个目录，按 ↓ 选 β，再回车。",
+          "Type //@Math. Right opens the folder. Left goes back. Ctrl/Cmd + Enter searches the folder. Down selects β, then Enter inserts it.",
+        ),
+        "//@" + folder.slice(0, -1),
+        (a) => a.locations?.[0] === folder && a.row.body === "\\beta",
+        t(
+          "Ctrl/⌘ + 回车查整个目录。",
+          "Ctrl/Cmd + Enter includes enabled descendants.",
+        ),
+        {
+          keys: ["ArrowRight", "ArrowLeft", "Ctrl+Enter", "ArrowDown", "Enter"],
+        },
+      ),
+      task(
+        t("直接输入笔记路径和关键词", "Type the note path and a keyword"),
+        t(
+          "输入 //@数学/02 第二讲.md/beta，回车插入 β。",
+          "Type //@Math/02 Lecture two.md/beta and press Enter.",
+        ),
+        "//@" + folder + t("02 第二讲.md/", "02 Lecture two.md/") + "beta",
+        (a) => a.locations?.[0]?.startsWith(folder) && a.row.body === "\\beta",
+        t(
+          "日常搜索还可以点「查全部」或「指定来源」保留关键词。",
+          "All sources and Choose source keep your everyday query.",
+        ),
+        { keys: ["Enter"] },
+      ),
+    ];
+  }
   const local = id === "local";
   if (local || id === "canvas")
     return [
@@ -175,14 +255,14 @@ function challenges(t, id) {
           : t("在卡片 A 收录", "Save on card A"),
         local
           ? t(
-              "练习中 //+ 表示只存到本篇。把 θ 的源码收为 th，按回车。",
-              "Here //+ saves locally. Name the source for θ th and press Enter.",
+              "输入 //. 后可搜索本篇。未匹配时，填写 θ 的源码和别名 th，按回车收录。",
+              "Here //. saves locally. Name the source for θ th and press Enter.",
             )
           : t(
-              "在模拟白板的文本卡片里，用 //+ 收录 θ，别名设为 th。",
-              "In a simulated text card, use //+ to save θ as th.",
+              "在模拟白板的文本卡片里，用 //. 收录 θ，别名设为 th。",
+              "In a simulated text card, use //. to save θ as th.",
             ),
-        "//+\\theta|th",
+        "//.\\theta|th",
         saved,
         local
           ? t(
@@ -207,7 +287,7 @@ function challenges(t, id) {
               "现在是同一白板的笔记卡片。搜 th，确认「本白板」的候选。",
               "In a Markdown card on the same board, search th and insert the Canvas result.",
             ),
-        "//th",
+        "//.th",
         local
           ? (a) => a.action === "promote" && a.row.body === "\\theta"
           : (a) => inserted("\\theta")(a) && !!a.row.source.canvas,
@@ -233,7 +313,7 @@ function challenges(t, id) {
               "//th",
               (a) => inserted("\\theta")(a) && !a.row.entry.localId,
               t(
-                "现在其他笔记也能用 θ。实际快捷收录可在「高级功能 → 本篇与白板」设置。",
+                "现在其他笔记也能用 θ。实际快捷收录可在「高级功能 → 临时素材」设置。",
                 "θ now works across notes. Set your local trigger under Advanced → Local capture.",
               ),
             ),
@@ -285,8 +365,8 @@ function challenges(t, id) {
         "//",
         (a) => a.moved && a.pick && inserted("\\beta")(a),
         t(
-          "选定的字母只在选择模式里移动候选。按键可在「高级功能 → 按键与排序记录」自定义。",
-          "The chosen letter navigates in selection mode. Customize it under Advanced → Keys and usage.",
+          "选定的字母只在选择模式里移动候选。按键可在「高级功能 → 自定义搜索 → 选择与排序」自定义。",
+          "The chosen letter navigates in selection mode. Customize it under Advanced → Custom search → Keys and ranking.",
         ),
         {},
       ),
@@ -318,8 +398,8 @@ function challenges(t, id) {
           a.key?.toLowerCase() === a.binding &&
           inserted("\\beta")(a),
         t(
-          "固定键位不随排序变化。用「触发方案 → 数学符号面板」设置自己的入口和分组。",
-          "The key stays fixed. Set up your own trigger and group under Profiles → Symbols.",
+          "固定键位不随排序变化。先在「绑键管理」开启候选绑键，再按 Ctrl+Shift+B，输入字母或数字，回车绑定。用 ↑ ↓ 切换面板。",
+          "The key stays fixed. Enable binding under Key bindings, then press Ctrl+Shift+B on a suggestion, type a letter or digit and press Enter. Use ↑ ↓ to switch panels.",
         ),
         { slots: true },
       ),

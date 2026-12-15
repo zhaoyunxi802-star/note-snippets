@@ -1,5 +1,6 @@
 const { library, keysFor, keyError } = require("./profiles");
 const { collision, starts } = require("./triggers");
+const { derived, migrateRoutes, names } = require("./features");
 const SCHEMA = 2;
 const defaults = {
   source: "",
@@ -42,6 +43,9 @@ function validTriggers(s, other) {
     s.trigger,
     s.browseTrigger,
     s.localTrigger,
+    s.vaultTrigger,
+    s.locationTrigger,
+    s.hereTrigger,
     ...s.profiles.map((p) => p.trigger),
   ].filter(Boolean);
   if (
@@ -59,6 +63,9 @@ function validTriggers(s, other) {
       other.trigger,
       other.browseTrigger,
       other.localTrigger,
+      other.vaultTrigger,
+      other.locationTrigger,
+      other.hereTrigger,
       ...(other.profiles || [])
         .filter((p) => p.enabled !== false)
         .map((p) => p.trigger),
@@ -86,7 +93,7 @@ function migrate(saved, version) {
   );
   const s = {
     ...defaults,
-    browseTrigger: (saved.trigger || defaults.trigger) + "/",
+    browseTrigger: derived(saved.trigger ?? defaults.trigger).browseTrigger,
     ...saved,
     advanced:
       saved.advanced ??
@@ -105,6 +112,7 @@ function migrate(saved, version) {
     schema: SCHEMA,
     lastVersion: version,
   };
+  migrateRoutes(s, saved);
   s.library = library(saved.library);
   return s;
 }
@@ -117,6 +125,9 @@ function validate(s) {
       s.trigger,
       s.browseTrigger,
       s.localTrigger,
+      s.vaultTrigger,
+      s.locationTrigger,
+      s.hereTrigger,
       s.aliasSeparator,
     ].every((v) => typeof v === "string"),
   );
@@ -131,8 +142,15 @@ function validate(s) {
     "characterTriggers",
     "dualTriggers",
     "track",
+    "quickOnly",
+    "showBind",
+    "showHints",
   ])
     assert(s[k] === undefined || typeof s[k] === "boolean");
+  if (s.modules)
+    assert(
+      plain(s.modules) && names.every((k) => typeof s.modules[k] === "boolean"),
+    );
   for (const list of [s.include, s.exclude])
     assert(
       Array.isArray(list) &&
@@ -192,9 +210,16 @@ function validate(s) {
   );
   for (const [key, i] of Object.entries(s.progress.steps))
     assert(
-      ["basic", "rank", "slots", "local", "canvas", "pick", "nest"].includes(
-        key,
-      ) &&
+      [
+        "basic",
+        "rank",
+        "slots",
+        "local",
+        "canvas",
+        "pick",
+        "nest",
+        "routes",
+      ].includes(key) &&
         Number.isInteger(i) &&
         i >= 0 &&
         i < 6,

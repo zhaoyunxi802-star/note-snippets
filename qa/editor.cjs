@@ -33,6 +33,10 @@ Module._load = function (id, ...args) {
   if (id === "@codemirror/view") return { EditorView, ViewPlugin };
   if (id === "obsidian")
     return {
+      Keymap: {
+        getModifiers: (e) => (e.altKey ? 1 : 0),
+        compileModifiers: (mods) => (mods.includes("Alt") ? 1 : 0),
+      },
       Modal: class {},
       Plugin: class {},
       PluginSettingTab: class {},
@@ -157,6 +161,471 @@ function reset() {
   });
 }
 (async () => {
+  const secondNote = { path: "数学/templates.md" };
+  const extra = Array.from({ length: 1500 }, (_, i) => ({
+    ...index.entries[0],
+    body: "intSample" + i,
+    key: "sample" + i,
+    source: secondNote,
+  }));
+  const extraGroup = { ...index.headings[0], source: secondNote };
+  plugin.app.metadataCache = {
+    getFileCache: (file) =>
+      file === secondNote
+        ? { frontmatter: { aliases: ["代数", "Calculus"] } }
+        : {},
+  };
+  plugin.index = {
+    ...index,
+    entries: [...index.entries, ...extra],
+    headings: [...index.headings, extraGroup],
+  };
+  cfg.advanced = false;
+  type("--int");
+  menu.refresh();
+  assert.equal(menu.rows.length, 1501);
+  key("ArrowUp");
+  assert.equal(menu.selected, 1500);
+  assert.ok(menu.items.childElementCount <= 35);
+  key("ArrowDown");
+  assert.equal(menu.selected, 0);
+  menu.popup.querySelector(".ns-source-button").click();
+  const lookup = (q) => {
+    const el = menu.sourceInput;
+    el.value = q;
+    el.dispatchEvent(new win.Event("input"));
+    return menu.popup.querySelectorAll(".ns-source-list button");
+  };
+  const press = (k) =>
+    menu.sourceInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: k,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  await Promise.resolve();
+  assert.equal(lookup("templates").length, 2);
+  assert.equal(lookup("数学\\tem").length, 1);
+  assert.equal(lookup("代数").length, 1);
+  assert.equal(lookup("CALCULUS").length, 1);
+  press("Enter");
+  assert.equal(value(), "--int");
+  assert.equal(menu.rows.length, 1500);
+  assert.equal(menu.sourcePath, secondNote.path);
+  key("S");
+  menu.refresh();
+  assert.equal(menu.rows.length, 1500);
+  menu.popup.querySelector(".ns-source-clear").click();
+  assert.equal(menu.sourcePath, null);
+  reset();
+  type("---");
+  menu.refresh();
+  menu.popup.querySelector(".ns-source-button").click();
+  press("Escape");
+  assert.equal(menu.rows.length, 2);
+  menu.popup.querySelector(".ns-source-button").click();
+  lookup("数学")[0].click();
+  assert.equal(menu.rows.length, 1);
+  assert.equal(menu.rows[0].source, secondNote);
+  reset();
+  type("--int");
+  menu.refresh();
+  assert.equal(menu.notes.size, 2);
+  menu.popup.querySelector(".ns-source-button").click();
+  lookup("代数");
+  press("Enter");
+  key("Enter");
+  assert.equal(value(), "intSample0");
+  reset();
+  {
+    const { migrate, validate } = require("../src/config");
+    const { bindSlot } = require("../src/bind-slot");
+    const s = migrate(
+      {
+        ...cfg,
+        advanced: true,
+        trigger: "//",
+        browseTrigger: "///",
+        profiles: [],
+        library: lib,
+      },
+      "beta7",
+    );
+    plugin.settings = s;
+    plugin.library = s.library;
+    const third = { path: "数学/深层/概念.md" },
+      outside = { path: "数学史/概念.md" };
+    const pack = (source, body, key) => ({
+      path: [],
+      source,
+      body,
+      key,
+      alias: "",
+    });
+    const a = pack(secondNote, "commonOne", "one"),
+      b = pack(third, "commonOne", "two");
+    plugin.index = {
+      ...index,
+      entries: [...index.entries, a, b, pack(outside, "commonTwo", "three")],
+      headings: [...index.headings, extraGroup],
+    };
+    for (const source of [secondNote, third, outside])
+      plugin.sources.set(source, {});
+    {
+      const prior = plugin.index;
+      const file = { path: "Course/mind/Levels.md" };
+      const sample = "# Levels\n## Sum\n$$S=\\bigcup B$$";
+      const data = require("../src/format").indexNote(sample);
+      for (const k of ["entries", "headings", "shortcuts"])
+        data[k].forEach((row) => (row.source = file));
+      plugin.sources.set(file, { indexed: data });
+      plugin.index = data;
+      type("//@Course");
+      key("Enter");
+      type("mind");
+      key("Enter");
+      assert(menu.locating);
+      key("Enter");
+      assert.equal(value(), "//");
+      assert.equal(menu.rows[0].heading.name, "Sum");
+      key("Enter");
+      assert.equal(value(), "//");
+      assert(menu.rows.some((row) => row.body?.includes("bigcup")));
+      key("ArrowLeft");
+      type("bigcup");
+      assert.equal(menu.rows.length, 1);
+      key("Enter");
+      assert(value().includes("bigcup") && !value().includes("//"));
+      reset();
+      plugin.sources.delete(file);
+      plugin.index = prior;
+    }
+    plugin.manifest = { id: "note-snippets" };
+    plugin.app.hotkeyManager = { getHotkeys: () => [] };
+    type("//test");
+    assert(!key("ArrowDown", { altKey: true }));
+    reset();
+    type("//test");
+    assert(!key("ArrowRight", { altKey: true }));
+    reset();
+    plugin.app.hotkeyManager.getHotkeys = (id) =>
+      id === "note-snippets:profile-nsLocation"
+        ? [{ modifiers: ["Alt"], key: "ArrowDown" }]
+        : [];
+    type("//test");
+    assert(key("ArrowDown", { altKey: true }));
+    assert.equal(value(), "//@test");
+    reset();
+    delete plugin.app.hotkeyManager;
+    delete plugin.manifest;
+    type("//@");
+    assert(menu.locating);
+    assert(menu.rows.every((r) => r.parent === ""));
+    assert(!menu.rows.some((r) => r.location === third.path));
+    reset();
+    type("//@数学/");
+    assert(menu.rows.every((r) => r.parent === "数学/"));
+    assert(!menu.rows.some((r) => r.location === third.path));
+    reset();
+    type("//@数学/深层/");
+    menu.popup.querySelector(".ns-crumbs button").click();
+    assert.equal(value(), "//@");
+    reset();
+    type("//@数学/深层/");
+    key("ArrowLeft");
+    assert.equal(value(), "//@数学/");
+    key("ArrowLeft");
+    assert.equal(value(), "//@");
+    reset();
+    type("//@数学/深层/概念.md/common");
+    assert.equal(menu.locations[0], third.path);
+    assert.equal(menu.rows[0].entry, b);
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    type("//common");
+    menu.allNotes();
+    menu.activate("nsLocation");
+    assert(menu.locating);
+    assert.equal(value(), "//@common");
+    assert(menu.rows.some((r) => r.location === secondNote.path));
+    for (let i = 0; i < 6; i++) key("Backspace");
+    type("代数");
+    key("Enter");
+    assert.equal(value(), "//common");
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    type("//@");
+    type("数学/深层/概");
+    assert.equal(menu.rows[0].location, third.path);
+    key("Tab");
+    type("common");
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    type("//@数学");
+    assert(!menu.popup.querySelector(".ns-bar").textContent.includes("Tab"));
+    assert.equal(menu.items.children[0].dataset.depth, "1");
+    assert(!menu.items.querySelector('[data-depth="2"]'));
+    assert(menu.rows.every((r) => r.label.includes("数学")));
+    key("ArrowRight");
+    assert.equal(menu.folder, "数学/");
+    assert(menu.items.querySelector('[data-depth="2"]'));
+    assert(menu.rows.every((r) => r.parent === "数学/"));
+    key("ArrowRight");
+    assert.equal(menu.folder, "数学/深层/");
+    key("Enter");
+    assert.equal(menu.locations[0], third.path);
+    assert.equal(value(), "//");
+    type("common");
+    key("ArrowLeft");
+    assert.equal(menu.folder, "数学/深层/");
+    assert(menu.locating);
+    key("ArrowUp", { altKey: true });
+    assert.equal(menu.folder, "数学/");
+    key("ArrowLeft");
+    assert.equal(value(), "//@数学");
+    assert.equal(menu.selected, 0);
+    key("Enter", { shiftKey: true });
+    key("ArrowDown");
+    key("Enter", { ctrlKey: true });
+    assert.deepEqual(menu.locations, ["数学/"]);
+    key("ArrowLeft");
+    assert(menu.pendingLocations.has("数学/"));
+    reset();
+    type("///");
+    assert(!menu.popup.querySelector(".ns-bar").textContent.includes("Tab"));
+    key("ArrowDown");
+    key("Enter");
+    assert(menu.scope);
+    key("ArrowLeft");
+    assert.equal(menu.selected, 1);
+    assert.equal(value(), "///");
+    reset();
+    type("//int");
+    assert(menu.popup.querySelector(".ns-bar").textContent.includes("Tab"));
+    const opened = [];
+    assert.equal(s.showBind, false);
+    assert(!menu.items.querySelector('[data-action="bind"]'));
+    assert(!key("b", { ctrlKey: true, shiftKey: true }));
+    s.showBind = true;
+    reset();
+    type("//int");
+    menu.openDialog = (action) => opened.push(action);
+    key("b", { ctrlKey: true, shiftKey: true });
+    key("e", { ctrlKey: true, shiftKey: true });
+    assert.deepEqual(opened, ["bind", "edit"]);
+    s.showBind = false;
+    menu.draw();
+    assert(!key("b", { ctrlKey: true, shiftKey: true }));
+    s.showBind = true;
+    delete menu.openDialog;
+    reset();
+    assert(!key("b", { ctrlKey: true, shiftKey: true }));
+    reset();
+    console.log(
+      "Folder levels, history, menu hints, marked scope and keyboard actions OK",
+    );
+    type("//common");
+    menu.allNotes();
+    assert.equal(menu.query(), "//common");
+    key("ArrowLeft");
+    assert.equal(menu.query(), "//common");
+    assert.equal(menu.rows[0].type, "add");
+    menu.allNotes();
+    assert.equal(menu.query(), "//common");
+    assert.equal(menu.rows.length, 2);
+    assert.equal(menu.rows[0].origins.size, 2);
+    assert.equal(
+      menu.items.children[0].querySelectorAll("button[data-action]").length,
+      0,
+    );
+    menu.popup.querySelector(".ns-shared").click();
+    assert.equal(lookup("数学").length, 2);
+    lookup("代数");
+    press("Enter");
+    assert.equal(menu.rows[0].entry, a);
+    assert(!menu.rows[0].origins);
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    type("//@代数");
+    key("Enter");
+    assert.equal(menu.locations[0], secondNote.path);
+    type("common");
+    assert.equal(menu.rows[0].entry, a);
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    type("//@数学");
+    key("Enter");
+    assert(menu.locating);
+    assert.equal(value(), "//@数学/");
+    type("深层");
+    assert.deepEqual(
+      menu.rows.map((r) => r.location),
+      ["数学/深层/"],
+    );
+    menu.items.querySelector(".ns-location-label").click();
+    assert.equal(menu.folder, "数学/深层/");
+    key("Enter");
+    assert.equal(value(), "//");
+    assert(menu.popup.querySelector(".ns-crumbs").textContent.includes("概念"));
+    key("ArrowLeft");
+    key("ArrowLeft");
+    assert.equal(value(), "//@数学/深层");
+    assert(menu.locating);
+    reset();
+    type("//@数学");
+    key("Enter", { ctrlKey: true });
+    type("common");
+    assert.equal(menu.rows.length, 1);
+    assert.equal(menu.rows[0].origins.size, 2);
+    for (let i = 0; i < 7; i++) key("Backspace");
+    assert(menu.locating);
+    reset();
+    type("//@概念");
+    assert.equal(menu.rows.length, 2);
+    key("Enter", { shiftKey: true });
+    key("ArrowDown");
+    key("Enter");
+    assert.equal(menu.locations.length, 2);
+    assert.equal(menu.rows.length, 2);
+    reset();
+    type("//@");
+    key("Escape");
+    assert.equal(menu.locations, null);
+    reset();
+    plugin.library.notes[noteKey(owner.path)] = [
+      require("../src/profiles").localValue(
+        { term: "personal", alias: "test" },
+        "id7",
+      ),
+    ];
+    type("//.");
+    assert.equal(menu.rows.length, 1);
+    assert.equal(menu.rows[0].body, "personal");
+    reset();
+    type("//.pers");
+    assert(menu.popup.querySelector(".ns-quick-save"));
+    assert.equal(menu.rows.at(-1).type, "add");
+    reset();
+    type("//.test");
+    assert(!menu.rows.some((r) => r.type === "add"));
+    reset();
+    type("//.a/b|ratio");
+    assert.equal(menu.rows[0].term, "a/b");
+    assert(menu.rows[0].local);
+    const sharedIndex = plugin.index;
+    key("Enter");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(value(), "a/b");
+    assert.equal(plugin.index, sharedIndex);
+    reset();
+    type("//.ratio");
+    assert.equal(menu.rows[0].body, "a/b");
+    key("Enter");
+    assert.equal(value(), "a/b");
+    reset();
+    type("//.a/b|new");
+    assert.equal(menu.rows[0].type, "alias");
+    key("Enter");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    reset();
+    type("//.new");
+    assert.equal(menu.rows[0].body, "a/b");
+    reset();
+    type("//test");
+    assert.equal(menu.rows[0].body, "personal");
+    reset();
+    const next = bindSlot(plugin, a, "", "a", ";;");
+    plugin.settings = next;
+    validate(next);
+    const { inventory, applyBatch } = require("../src/slot-plan");
+    const both = bindSlot(plugin, b, next.profiles[0].id, "b", ";;");
+    const [ra, rb] = inventory(plugin.index, both);
+    assert(!ra.missing && !rb.missing);
+    const changed = applyBatch(both, [
+      [ra, "c"],
+      [rb, "a"],
+    ]);
+    assert.equal(
+      changed.profiles[0].slots[changed.profiles[0].keys.direct.indexOf("c")],
+      "one",
+    );
+    assert.equal(
+      changed.profiles[0].slots[changed.profiles[0].keys.direct.indexOf("a")],
+      "two",
+    );
+    const swapped = applyBatch(both, [
+      [ra, "b"],
+      [rb, "a"],
+    ]);
+    validate(swapped);
+    assert.deepEqual(swapped.profiles[0].slots, ["two", "one"]);
+    assert.throws(() => applyBatch(both, [[ra, "b"]]));
+    assert.throws(() => applyBatch(swapped, [[ra, null]]));
+    const partial = applyBatch(both, [[ra, null]]);
+    assert.deepEqual(partial.profiles[0].slots, [null, "two"]);
+    const cleared = applyBatch(both, [
+      [ra, null],
+      [rb, null],
+    ]);
+    validate(cleared);
+    assert.equal(inventory(plugin.index, cleared).length, 0);
+    assert.equal(inventory(plugin.index, both).length, 2);
+    assert.equal(
+      inventory({ ...plugin.index, entries: [] }, both).filter((x) => x.missing)
+        .length,
+      2,
+    );
+    console.log(
+      "Inline path + keyword, scope change, atomic batch swap, stale, clear and conflict OK",
+    );
+    assert.throws(() => bindSlot(plugin, b, next.profiles[0].id, "a", ";;"));
+    type(";;a");
+    assert.equal(value(), "commonOne");
+    reset();
+    s.advanced = false;
+    plugin.settings = s;
+    assert(!menu.profileFor("nsLocation"));
+    assert(!menu.profileFor("nsHere"));
+    s.advanced = true;
+    s.vaultTrigger = "//?";
+    s.locationTrigger = "//@";
+    plugin.settings = s;
+    type("//?common");
+    assert.equal(menu.rows.length, 2);
+    reset();
+    type("//@代数");
+    key("Enter");
+    type("common");
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    s.locationTrigger = "";
+    menu.activate("nsLocation");
+    type("代数");
+    key("Enter");
+    type("common");
+    key("Enter");
+    assert.equal(value(), "commonOne");
+    reset();
+    plugin.settings = cfg;
+    plugin.library = lib;
+    for (const source of [secondNote, third, outside])
+      plugin.sources.delete(source);
+    console.log(
+      "Quick, global, grouped origins, alias, recursive folder, multi-select, local, binding, command-only OK",
+    );
+  }
+  plugin.index = index;
+  delete cfg.advanced;
+  console.log(
+    "Large result wrap, duplicate basenames, path, aliases, browse, reset and insert OK",
+  );
   type("--int");
   key("Enter");
   type("0");
@@ -207,9 +676,9 @@ function reset() {
   reset();
   type("--");
   key("ArrowRight");
-  assert.equal(menu.deleteAction.action, "delete");
-  key("ArrowRight");
   assert.equal(menu.deleteAction.action, "edit");
+  key("ArrowRight");
+  assert.equal(menu.deleteAction.action, "delete");
   key("ArrowLeft");
   key("Escape");
   assert(!menu.deleteAction);
@@ -358,7 +827,7 @@ function reset() {
   );
 
   reset();
-  // Full-width search, Tab, down, S/W with Windows IME active.
+  // LIFE: full-width search, Tab, down, S/W with Windows IME active.
   const beforeKeys = { ...cfg };
   Object.assign(cfg, {
     trigger: ";;",

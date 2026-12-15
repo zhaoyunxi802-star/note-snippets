@@ -42,11 +42,42 @@ class PracticeSession {
     };
     this.note = "";
     if (!id) this.saveEntry({ alias: "matrix", term: matrix, path: [] });
-    if (id === "local" || id === "canvas") this.settings.localTrigger = "//+";
+    if (id === "local" || id === "canvas")
+      Object.assign(this.settings, { hereTrigger: "//.", quickOnly: true });
     if (["rank", "pick", "slots"].includes(id))
       for (const name of ["alpha", "beta", "gamma"])
         this.saveEntry({ alias: name, term: "\\" + name, path: [] });
     if (id === "pick") this.settings.keys = { next: "a" };
+    if (id === "routes") {
+      Object.assign(this.settings, {
+        quickOnly: true,
+        vaultTrigger: "",
+        locationTrigger: "//@",
+        hereTrigger: "//.",
+      });
+      this.samples = [
+        {
+          path: t("数学/01 第一讲.md", "Math/01 Lecture one.md"),
+          aliases: [t("代数", "algebra")],
+          body: "\\alpha",
+        },
+        {
+          path: t("数学/02 第二讲.md", "Math/02 Lecture two.md"),
+          aliases: [],
+          body: "\\beta",
+        },
+        {
+          path: t("物理/第一讲.md", "Physics/Lecture one.md"),
+          aliases: [],
+          body: "\\gamma",
+        },
+      ];
+      this.saveEntry({ path: [], term: "\\setminus", alias: "set" });
+      this.changeLocal({ path: "A.md" }, null, {
+        term: "\\theta",
+        alias: "th",
+      });
+    }
     if (id === "nest") {
       this.saveEntry({ alias: "int", term: integral, path: [] });
       this.saveEntry({ alias: "frac", term: fraction, path: [] });
@@ -62,6 +93,12 @@ class PracticeSession {
     ]) {
       item.source = this.file;
       if (item.body) item.key = entryKey(item);
+    }
+    for (const source of this.samples || []) {
+      this.sources.set(source, true);
+      const entry = { source, path: [], body: source.body, alias: "" };
+      entry.key = entryKey(entry);
+      this.index.entries.push(entry);
     }
   }
   saveEntry(row) {
@@ -122,7 +159,21 @@ class PracticeMenu extends SnippetMenu {
   keepFocus(target) {
     return !!target.closest?.(".ns-lab-controls");
   }
-  position() {}
+  position() {
+    const panel = this.popup?.querySelector(".ns-source-panel");
+    if (!panel || this.currentPanel === panel) return;
+    this.currentPanel = panel;
+    this.win.requestAnimationFrame(() => {
+      if (!panel.isConnected) return;
+      const frame = this.plugin.modal.contentEl,
+        footer = frame.querySelector(".practice-actions");
+      const box = panel.getBoundingClientRect(),
+        area = frame.getBoundingClientRect();
+      const end = area.bottom - (footer?.offsetHeight || 0) - 8;
+      if (box.bottom > end)
+        frame.scrollTop += Math.min(box.top - area.top, box.bottom - end);
+    });
+  }
   savedNotice() {}
   buildBar() {
     if (
@@ -159,6 +210,7 @@ class PracticeMenu extends SnippetMenu {
       selected: this.selected,
       pick: this.pick,
       profile: this.profile?.id,
+      locations: this.locations,
       sort: this.profile?.sort,
       binding: modal.binding,
       moved: modal.moved,
@@ -194,7 +246,18 @@ class PracticeModal extends Modal {
     this.titleEl.setText(t("入门练习", "Guided practice"));
     this.completed = new Set(this.hostPlugin?.settings.progress.done || []);
     this.basics = lessons(t);
-    this.catalog = topics(t);
+    const order = [
+      "rank",
+      "pick",
+      "slots",
+      "nest",
+      "local",
+      "canvas",
+      "routes",
+    ];
+    this.catalog = topics(t).sort(
+      (a, b) => order.indexOf(a[0]) - order.indexOf(b[0]),
+    );
     this.basicStage = 0;
     this.basicNote = null;
     if (this.startTrack === "advanced")
@@ -215,7 +278,7 @@ class PracticeModal extends Modal {
     const header = el.createDiv({ cls: "ns-lab-header" });
     const bar = header.createDiv({ cls: "ns-lab-tabs" });
     for (const [adv, label] of [
-      [false, t("基础入门", "Essentials")],
+      [false, t("默认素材笔记", "Default note")],
       [true, t("高级实战", "Advanced")],
     ]) {
       const b = btn(bar, label, () =>
@@ -249,6 +312,12 @@ class PracticeModal extends Modal {
     });
     const grid = el.createDiv({ cls: "ns-lab-catalog" });
     for (const [id, title, desc, ico] of this.catalog) {
+      const group = {
+        rank: t("自定义搜索", "Custom search"),
+        local: t("临时素材", "Local snippets"),
+        routes: t("多笔记搜索", "Multiple notes"),
+      }[id];
+      if (group) grid.createDiv({ cls: "ns-topic-group", text: group });
       const b = btn(grid, "", () => this.start(id));
       b.dataset.lesson = id;
       const done = this.completed.has(id);
@@ -301,7 +370,7 @@ class PracticeModal extends Modal {
     progress.createEl("strong", {
       text: id
         ? this.catalog.find((r) => r[0] === id)[1]
-        : t("基础入门", "Essentials"),
+        : t("默认素材笔记", "Default note"),
     });
     const meter = progress.createDiv({ cls: "ns-lab-meter" });
     this.steps.forEach((_, j) =>
@@ -567,13 +636,26 @@ class PracticeModal extends Modal {
     for (const key of keys) {
       const b = btn(
         this.keys,
-        key === " " ? t("空格", "Space") : key.toUpperCase(),
+        key === " "
+          ? t("空格", "Space")
+          : ({
+              ArrowLeft: "←",
+              ArrowRight: "→",
+              ArrowUp: "↑",
+              ArrowDown: "↓",
+            }[key] ?? key.toUpperCase()),
         () => {
           const target = this.menu.pickTarget || this.view.contentDOM;
           target.focus({ preventScroll: true });
           const event = new target.ownerDocument.defaultView.KeyboardEvent(
             "keydown",
-            { key, bubbles: true, composed: true, cancelable: true },
+            {
+              key: key === "Ctrl+Enter" ? "Enter" : key,
+              ctrlKey: key === "Ctrl+Enter",
+              bubbles: true,
+              composed: true,
+              cancelable: true,
+            },
           );
           if (
             target.dispatchEvent(event) &&
@@ -616,6 +698,9 @@ class PracticeModal extends Modal {
     this.source.setText(
       [
         this.session.note,
+        ...(this.session.samples || []).map(
+          (f) => f.path + " " + f.aliases.join(" ") + " → " + f.body,
+        ),
         ...Object.entries(this.session.library.notes)
           .filter(([, a]) => a.length)
           .map(
@@ -691,8 +776,8 @@ class PracticeModal extends Modal {
     el.createDiv({
       cls: "ns-lab-copy",
       text: t(
-        "可在「素材管理」选择默认笔记。已应用的设置会保留，练习内容不会写入笔记。",
-        "Choose a note under Library. Applied preferences are saved, practice text is discarded.",
+        "可在「默认素材笔记」选择或新建笔记。已应用的设置会保留，练习内容不会写入笔记。",
+        "Choose a note under Default note. Applied preferences are saved, practice text is discarded.",
       ),
     });
     const row = el.createDiv({ cls: "practice-actions" });

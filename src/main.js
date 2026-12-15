@@ -1,3 +1,4 @@
+const { prepare } = require("./search");
 const { editHeading, removeHeading } = require("./headings");
 const { EditSnippetModal } = require("./edit-modal");
 const {
@@ -23,6 +24,7 @@ const { SnippetMenu, activationCommands } = require("./menu");
 const { SnippetSettings } = require("./settings");
 const config = require("./config");
 const rules = require("./sources");
+const { enabled } = require("./features");
 const { PracticeModal } = require("./tutorial");
 const { language, t } = require("./language");
 
@@ -58,7 +60,7 @@ module.exports = class NoteSnippets extends Plugin {
         const owner = this.editorFile(
           editor.cm ?? this.currentMenu(true)?.view,
         );
-        if (owner && this.settings.advanced)
+        if (owner && enabled(this.settings, "local"))
           menu.addItem((item) =>
             item
               .setTitle(
@@ -148,7 +150,10 @@ module.exports = class NoteSnippets extends Plugin {
         text.textContent =
           this.manifest.name +
           " · " +
-          t("可在练习中设置自己的触发符", "Set your triggers as you practice");
+          t(
+            "从默认素材笔记开始，练习插入和收录",
+            "Practice inserting and saving snippets in one note",
+          );
         box.append(text);
         const start = document.createElement("button");
         start.textContent = t("开始入门练习", "Start practice");
@@ -170,7 +175,7 @@ module.exports = class NoteSnippets extends Plugin {
         "Save selection to current note or canvas",
       ),
       checkCallback: (checking) => {
-        if (!this.settings.advanced) return false;
+        if (!enabled(this.settings, "local")) return false;
         const menu = this.currentMenu(true);
         if (!menu) return false;
         const owner = this.editorFile(menu.view);
@@ -197,7 +202,7 @@ module.exports = class NoteSnippets extends Plugin {
       ...activationCommands,
       ...profiles(this.settings)
         .slice(2)
-        .map((p) => ["profile-" + p.id, p.name, p.name, p.id]),
+        .map((p) => ["profile-" + p.id, p.zh ?? p.name, p.en ?? p.name, p.id]),
     ];
   }
   bindCommands() {
@@ -300,7 +305,7 @@ module.exports = class NoteSnippets extends Plugin {
   used(entry, path) {
     if (
       !entry?.key ||
-      this.settings.advanced === false ||
+      !enabled(this.settings, "custom") ||
       this.settings.track === false
     )
       return;
@@ -366,7 +371,22 @@ module.exports = class NoteSnippets extends Plugin {
       forget(this.library, entry.key);
       this.scheduleSave();
     }
-    this.publishIndex();
+    this.refreshLocalMenus();
+  }
+  // Local entries are composed at query time. Keep the shared index and cached folder tree.
+  refreshLocalMenus() {
+    for (const menu of this.menus)
+      if (menu.from !== null) {
+        menu.lastQuery = null;
+        menu.schedule();
+      }
+  }
+  canPromote(row) {
+    return (
+      !!row.entry?.localId &&
+      !!this.settings.source &&
+      !!this.app.vault.getFileByPath(this.settings.source)
+    );
   }
   async promote(row) {
     const e = row.entry;
@@ -420,6 +440,8 @@ module.exports = class NoteSnippets extends Plugin {
       : "";
   }
   isSource(file) {
+    if (!enabled(this.settings, "multi"))
+      return file?.extension === "md" && file.path === this.settings.source;
     const match = this.sourceReason(file);
     return !!match && match !== "excluded";
   }
@@ -449,7 +471,8 @@ module.exports = class NoteSnippets extends Plugin {
       }
       for (const m of this.menus) m.close();
       this.bindCommands();
-      if (backup) await this.reloadIndex();
+      if (backup || enabled(prev, "multi") !== enabled(next, "multi"))
+        await this.reloadIndex();
     } finally {
       this.configBusy = false;
     }
@@ -485,7 +508,6 @@ module.exports = class NoteSnippets extends Plugin {
         Object.entries(stats).filter(([id]) => !keys.has(id)),
       );
     await this.replaceConfig({ ...this.settings, library: { notes, usage } });
-    this.publishIndex();
   }
   publishIndex() {
     if (this.tagBusy) {
@@ -507,7 +529,6 @@ module.exports = class NoteSnippets extends Plugin {
         for (const row of indexed[k]) index[k].push(row);
     }
     index.shortcuts.sort((a, b) => b.alias.length - a.alias.length);
-    for (const e of index.entries) e.key = entryKey(e);
     this.index = index;
     for (const menu of this.menus) menu.schedule();
   }
@@ -517,14 +538,23 @@ module.exports = class NoteSnippets extends Plugin {
       return;
     }
     const previous = this.sources.get(file);
-    if (data !== undefined && previous?.text === data && !previous.reading)
+    if (
+      data !== undefined &&
+      previous?.path === file.path &&
+      previous?.text === data &&
+      !previous.reading
+    )
       return;
     const record = { indexed: previous?.indexed, reading: true };
     this.sources.set(file, record);
     try {
       const text = data ?? (await this.app.vault.cachedRead(file));
       if (this.sources.get(file) !== record) return;
-      if (previous?.text === text && !previous.reading) {
+      if (
+        previous?.path === file.path &&
+        previous?.text === text &&
+        !previous.reading
+      ) {
         this.sources.set(file, previous);
         return;
       }
@@ -532,7 +562,12 @@ module.exports = class NoteSnippets extends Plugin {
       const indexed = {};
       for (const k of ["entries", "headings", "shortcuts"])
         indexed[k] = parsed[k].map((row) => ({ ...row, source: file }));
-      this.sources.set(file, { text, indexed });
+      for (const e of indexed.entries) {
+        prepare(e);
+        e.key = entryKey(e);
+      }
+      for (const h of indexed.headings) prepare(h);
+      this.sources.set(file, { text, indexed, path: file.path });
     } catch (error) {
       if (this.sources.get(file) !== record) return;
       this.sources.delete(file);
@@ -545,14 +580,29 @@ module.exports = class NoteSnippets extends Plugin {
     const vault = this.app.vault,
       s = this.settings;
     const files = (
-      s.sourceTag || s.include?.length || s.sourceMode === "all"
+      enabled(s, "multi") &&
+      (s.sourceTag || s.include?.length || s.sourceMode === "all")
         ? vault.getMarkdownFiles()
         : [vault.getFileByPath(s.source)].filter(Boolean)
     ).filter((f) => this.isSource(f));
     this.sources.clear();
-    let cursor = 0;
+    let cursor = 0,
+      lastYield = Date.now(),
+      pause;
     const worker = async () => {
       while (generation === this.reloadId && cursor < files.length) {
+        if (!pause && Date.now() - lastYield > 16)
+          pause = new Promise((resolve) =>
+            setTimeout(() => {
+              lastYield = Date.now();
+              pause = null;
+              resolve();
+            }, 0),
+          );
+        if (pause) {
+          await pause;
+          continue;
+        }
         const file = files[cursor++];
         if (vault.getFileByPath(file.path) === file)
           await this.refreshFile(file, undefined, false);

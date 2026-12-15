@@ -207,7 +207,7 @@ class EditSnippetModal extends SourceModal {
         void save();
       }
     });
-    focus.focus();
+    require("./focus-field").focusField(focus);
   }
 }
 class DeleteHeadingModal extends SourceModal {
