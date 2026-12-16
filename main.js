@@ -2919,16 +2919,11 @@ var require_menu = __commonJS({
     var { t: t2 } = require_language();
     var { expand, previewMarkdown } = require_format();
     var activationCommands2 = [
-      [
-        "search-snippets",
-        "\u641C\u7D22\u5E76\u63D2\u5165\u7D20\u6750\uFF08\u5E38\u89C4\u641C\u7D22\uFF09",
-        "Search and insert snippets",
-        "trigger"
-      ],
+      ["search-snippets", "\u641C\u7D22\u7D20\u6750", "Search snippets", "trigger"],
       [
         "browse-snippet-headings",
-        "\u6309\u6807\u9898\u6D4F\u89C8\u5206\u7EC4\u5E76\u63D2\u5165\u7D20\u6750",
-        "Browse headings and insert snippets",
+        "\u6D4F\u89C8\u7D20\u6750\u5206\u7EC4",
+        "Browse snippet headings",
         "browseTrigger"
       ]
     ];
@@ -8726,10 +8721,7 @@ module.exports = class NoteSnippets extends Plugin {
     });
     this.addCommand({
       id: "capture-local",
-      name: t(
-        "\u5C06\u9009\u4E2D\u6587\u5B57\u6536\u5F55\u4E3A\u672C\u7BC7\u6216\u672C\u767D\u677F\u7684\u4E34\u65F6\u7D20\u6750",
-        "Save selection as a local snippet for this note or canvas"
-      ),
+      name: t("\u6536\u5F55\u9009\u533A\u4E3A\u4E34\u65F6\u7D20\u6750", "Save selection as a local snippet"),
       checkCallback: (checking) => {
         if (!enabled(this.settings, "local")) return false;
         const menu = this.currentMenu(true);
@@ -8758,22 +8750,13 @@ module.exports = class NoteSnippets extends Plugin {
       ...activationCommands,
       ...profiles(this.settings).slice(2).map((p) => {
         const names = {
-          nsVault: [
-            "\u641C\u7D22\u6240\u6709\u6765\u6E90\u7B14\u8BB0\u4E2D\u7684\u7D20\u6750",
-            "Search snippets across all source notes"
-          ],
-          nsLocation: [
-            "\u6309\u8DEF\u5F84\u67E5\u627E\u7B14\u8BB0\u6216\u6587\u4EF6\u5939\uFF0C\u518D\u641C\u7D22\u7D20\u6750",
-            "Find a note or folder by path, then search its snippets"
-          ],
-          nsHere: [
-            "\u641C\u7D22\u672C\u7BC7\u6216\u672C\u767D\u677F\u7684\u4E34\u65F6\u7D20\u6750",
-            "Search local snippets in this note or canvas"
-          ]
+          nsVault: ["\u641C\u7D22\u5168\u90E8\u6765\u6E90", "Search all sources"],
+          nsLocation: ["\u6309\u8DEF\u5F84\u67E5\u627E\u7D20\u6750", "Find snippets by path"],
+          nsHere: ["\u641C\u7D22\u4E34\u65F6\u7D20\u6750", "Search local snippets"]
         };
         const [zh, en] = p.route && names[p.id] || [
-          (p.source === "local" ? "\u641C\u7D22\u4E34\u65F6\u7D20\u6750" : "\u641C\u7D22\u7D20\u6750") + "\uFF08\u81EA\u5B9A\u4E49\u65B9\u6848 \xB7 " + p.name + "\uFF09",
-          (p.source === "local" ? "Search local snippets" : "Search snippets") + " (custom profile \xB7 " + p.name + ")"
+          "\u81EA\u5B9A\u4E49\u641C\u7D22 \xB7 " + p.name,
+          "Custom search \xB7 " + p.name
         ];
         return ["profile-" + p.id, zh, en, p.id];
       })

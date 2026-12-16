@@ -187,10 +187,7 @@ module.exports = class NoteSnippets extends Plugin {
     });
     this.addCommand({
       id: "capture-local",
-      name: t(
-        "将选中文字收录为本篇或本白板的临时素材",
-        "Save selection as a local snippet for this note or canvas",
-      ),
+      name: t("收录选区为临时素材", "Save selection as a local snippet"),
       checkCallback: (checking) => {
         if (!enabled(this.settings, "local")) return false;
         const menu = this.currentMenu(true);
@@ -221,30 +218,13 @@ module.exports = class NoteSnippets extends Plugin {
         .slice(2)
         .map((p) => {
           const names = {
-            nsVault: [
-              "搜索所有来源笔记中的素材",
-              "Search snippets across all source notes",
-            ],
-            nsLocation: [
-              "按路径查找笔记或文件夹，再搜索素材",
-              "Find a note or folder by path, then search its snippets",
-            ],
-            nsHere: [
-              "搜索本篇或本白板的临时素材",
-              "Search local snippets in this note or canvas",
-            ],
+            nsVault: ["搜索全部来源", "Search all sources"],
+            nsLocation: ["按路径查找素材", "Find snippets by path"],
+            nsHere: ["搜索临时素材", "Search local snippets"],
           };
           const [zh, en] = (p.route && names[p.id]) || [
-            (p.source === "local" ? "搜索临时素材" : "搜索素材") +
-              "（自定义方案 · " +
-              p.name +
-              "）",
-            (p.source === "local"
-              ? "Search local snippets"
-              : "Search snippets") +
-              " (custom profile · " +
-              p.name +
-              ")",
+            "自定义搜索 · " + p.name,
+            "Custom search · " + p.name,
           ];
           return ["profile-" + p.id, zh, en, p.id];
         }),

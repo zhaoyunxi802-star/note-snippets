@@ -54,6 +54,20 @@ test("Palette keeps search routes visible and targets only the selected editable
   });
   await p.onload();
   const search = commands["search-snippets"].checkCallback;
+  const labels = {
+    "open-snippet-manager": "打开素材管理器",
+    "search-snippets": "搜索素材",
+    "browse-snippet-headings": "浏览素材分组",
+    "capture-local": "收录选区为临时素材",
+    "start-tutorial": "开始入门练习",
+    "profile-nsVault": "搜索全部来源",
+    "profile-nsLocation": "按路径查找素材",
+    "profile-nsHere": "搜索临时素材",
+  };
+  for (const [id, cmd] of Object.entries(commands)) {
+    const profile = p.settings.profiles.find((v) => id === "profile-" + v.id);
+    assert.equal(cmd.name, labels[id] ?? "自定义搜索 · " + profile.name);
+  }
   assert.ok(commands["open-snippet-manager"]);
   for (const [id] of p.bindings()) assert.ok(commands[id].checkCallback(true));
   assert.ok(search(false));

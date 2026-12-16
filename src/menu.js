@@ -19,16 +19,11 @@ const { t } = require("./language");
 const { expand, previewMarkdown } = require("./format");
 
 const activationCommands = [
-  [
-    "search-snippets",
-    "搜索并插入素材（常规搜索）",
-    "Search and insert snippets",
-    "trigger",
-  ],
+  ["search-snippets", "搜索素材", "Search snippets", "trigger"],
   [
     "browse-snippet-headings",
-    "按标题浏览分组并插入素材",
-    "Browse headings and insert snippets",
+    "浏览素材分组",
+    "Browse snippet headings",
     "browseTrigger",
   ],
 ];
