@@ -169,10 +169,27 @@ module.exports = class NoteSnippets extends Plugin {
     this.commandsAdded = new Map();
     this.bindCommands();
     this.addCommand({
+      id: "open-snippet-manager",
+      name: t("打开素材管理器", "Open snippet manager"),
+      callback: () => {
+        const settings = this.app.setting;
+        if (!settings?.openTabById)
+          return new Notice(
+            t(
+              "请在设置中打开 Note Snippets → 素材管理器",
+              "Open Settings → Note Snippets → Snippet manager",
+            ),
+          );
+        this.settingsTab.page = "source";
+        settings.open();
+        settings.openTabById(this.manifest.id);
+      },
+    });
+    this.addCommand({
       id: "capture-local",
       name: t(
-        "收录选区到本篇或本白板",
-        "Save selection to current note or canvas",
+        "将选中文字收录为本篇或本白板的临时素材",
+        "Save selection as a local snippet for this note or canvas",
       ),
       checkCallback: (checking) => {
         if (!enabled(this.settings, "local")) return false;
@@ -202,7 +219,35 @@ module.exports = class NoteSnippets extends Plugin {
       ...activationCommands,
       ...profiles(this.settings)
         .slice(2)
-        .map((p) => ["profile-" + p.id, p.zh ?? p.name, p.en ?? p.name, p.id]),
+        .map((p) => {
+          const names = {
+            nsVault: [
+              "搜索所有来源笔记中的素材",
+              "Search snippets across all source notes",
+            ],
+            nsLocation: [
+              "按路径查找笔记或文件夹，再搜索素材",
+              "Find a note or folder by path, then search its snippets",
+            ],
+            nsHere: [
+              "搜索本篇或本白板的临时素材",
+              "Search local snippets in this note or canvas",
+            ],
+          };
+          const [zh, en] = (p.route && names[p.id]) || [
+            (p.source === "local" ? "搜索临时素材" : "搜索素材") +
+              "（自定义方案 · " +
+              p.name +
+              "）",
+            (p.source === "local"
+              ? "Search local snippets"
+              : "Search snippets") +
+              " (custom profile · " +
+              p.name +
+              ")",
+          ];
+          return ["profile-" + p.id, zh, en, p.id];
+        }),
     ];
   }
   bindCommands() {
@@ -221,10 +266,22 @@ module.exports = class NoteSnippets extends Plugin {
         id,
         name: t(zh, en),
         checkCallback: (checking) => {
-          if (!this.bindings().some((b) => b[0] === id)) return false;
+          if (!this.commandsAdded.has(id)) return false;
+          if (checking) return true;
           const menu = this.currentMenu(false);
-          if (!menu) return false;
-          if (!checking) menu.activate(key);
+          if (menu) menu.activate(key);
+          else
+            new Notice(
+              this.currentMenu(true)
+                ? t(
+                    "请先取消选区，将光标放在要插入素材的位置。",
+                    "Clear the selection and place the cursor where you want to insert a snippet.",
+                  )
+                : t(
+                    "请先在笔记或白板卡片中进入编辑状态，再运行此命令。",
+                    "Start editing a note or canvas card before running this command.",
+                  ),
+            );
           return true;
         },
       });
@@ -233,16 +290,27 @@ module.exports = class NoteSnippets extends Plugin {
   }
   currentMenu(selection) {
     const leaf = this.app.workspace.activeLeaf;
-    return (
-      leaf &&
-      [...this.menus].find(
-        (m) =>
-          leaf.containerEl.contains(m.canvasFrame ?? m.view.dom) &&
-          (m.focused || m.view === leaf.view.editor?.cm) &&
-          !m.view.state.readOnly &&
-          m.view.state.selection.main.empty !== selection,
-      )
+    if (!leaf) return;
+    const candidates = [...this.menus].filter(
+      (m) =>
+        leaf.containerEl.contains(m.canvasFrame ?? m.view.dom) &&
+        !m.view.state.readOnly,
     );
+    // A palette can take focus away from a Canvas editor. Never guess
+    // between cards or target the last editor after a deselection.
+    let target =
+      candidates.find((m) => m.focused) ??
+      candidates.find((m) => m.view === leaf.view.editor?.cm);
+    const selectionSet = leaf.view.canvas?.selection;
+    if (!target && selectionSet?.size === 1) {
+      const [node] = selectionSet;
+      const matches = candidates.filter((m) =>
+        node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom),
+      );
+      if (matches.length === 1) target = matches[0];
+    }
+    if (target && target.view.state.selection.main.empty !== selection)
+      return target;
   }
   editorFile(view) {
     const workspace = this.app.workspace;

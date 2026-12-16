@@ -2919,11 +2919,16 @@ var require_menu = __commonJS({
     var { t: t2 } = require_language();
     var { expand, previewMarkdown } = require_format();
     var activationCommands2 = [
-      ["search-snippets", "\u641C\u7D22\u7D20\u6750", "Search snippets", "trigger"],
+      [
+        "search-snippets",
+        "\u641C\u7D22\u5E76\u63D2\u5165\u7D20\u6750\uFF08\u5E38\u89C4\u641C\u7D22\uFF09",
+        "Search and insert snippets",
+        "trigger"
+      ],
       [
         "browse-snippet-headings",
-        "\u6D4F\u89C8\u7D20\u6750\u5206\u7EC4",
-        "Browse snippet headings",
+        "\u6309\u6807\u9898\u6D4F\u89C8\u5206\u7EC4\u5E76\u63D2\u5165\u7D20\u6750",
+        "Browse headings and insert snippets",
         "browseTrigger"
       ]
     ];
@@ -8703,10 +8708,27 @@ module.exports = class NoteSnippets extends Plugin {
     this.commandsAdded = /* @__PURE__ */ new Map();
     this.bindCommands();
     this.addCommand({
+      id: "open-snippet-manager",
+      name: t("\u6253\u5F00\u7D20\u6750\u7BA1\u7406\u5668", "Open snippet manager"),
+      callback: () => {
+        const settings = this.app.setting;
+        if (!settings?.openTabById)
+          return new Notice(
+            t(
+              "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u6253\u5F00 Note Snippets \u2192 \u7D20\u6750\u7BA1\u7406\u5668",
+              "Open Settings \u2192 Note Snippets \u2192 Snippet manager"
+            )
+          );
+        this.settingsTab.page = "source";
+        settings.open();
+        settings.openTabById(this.manifest.id);
+      }
+    });
+    this.addCommand({
       id: "capture-local",
       name: t(
-        "\u6536\u5F55\u9009\u533A\u5230\u672C\u7BC7\u6216\u672C\u767D\u677F",
-        "Save selection to current note or canvas"
+        "\u5C06\u9009\u4E2D\u6587\u5B57\u6536\u5F55\u4E3A\u672C\u7BC7\u6216\u672C\u767D\u677F\u7684\u4E34\u65F6\u7D20\u6750",
+        "Save selection as a local snippet for this note or canvas"
       ),
       checkCallback: (checking) => {
         if (!enabled(this.settings, "local")) return false;
@@ -8734,7 +8756,27 @@ module.exports = class NoteSnippets extends Plugin {
   bindings() {
     return [
       ...activationCommands,
-      ...profiles(this.settings).slice(2).map((p) => ["profile-" + p.id, p.zh ?? p.name, p.en ?? p.name, p.id])
+      ...profiles(this.settings).slice(2).map((p) => {
+        const names = {
+          nsVault: [
+            "\u641C\u7D22\u6240\u6709\u6765\u6E90\u7B14\u8BB0\u4E2D\u7684\u7D20\u6750",
+            "Search snippets across all source notes"
+          ],
+          nsLocation: [
+            "\u6309\u8DEF\u5F84\u67E5\u627E\u7B14\u8BB0\u6216\u6587\u4EF6\u5939\uFF0C\u518D\u641C\u7D22\u7D20\u6750",
+            "Find a note or folder by path, then search its snippets"
+          ],
+          nsHere: [
+            "\u641C\u7D22\u672C\u7BC7\u6216\u672C\u767D\u677F\u7684\u4E34\u65F6\u7D20\u6750",
+            "Search local snippets in this note or canvas"
+          ]
+        };
+        const [zh, en] = p.route && names[p.id] || [
+          (p.source === "local" ? "\u641C\u7D22\u4E34\u65F6\u7D20\u6750" : "\u641C\u7D22\u7D20\u6750") + "\uFF08\u81EA\u5B9A\u4E49\u65B9\u6848 \xB7 " + p.name + "\uFF09",
+          (p.source === "local" ? "Search local snippets" : "Search snippets") + " (custom profile \xB7 " + p.name + ")"
+        ];
+        return ["profile-" + p.id, zh, en, p.id];
+      })
     ];
   }
   bindCommands() {
@@ -8750,10 +8792,20 @@ module.exports = class NoteSnippets extends Plugin {
         id,
         name: t(zh, en),
         checkCallback: (checking) => {
-          if (!this.bindings().some((b) => b[0] === id)) return false;
+          if (!this.commandsAdded.has(id)) return false;
+          if (checking) return true;
           const menu = this.currentMenu(false);
-          if (!menu) return false;
-          if (!checking) menu.activate(key);
+          if (menu) menu.activate(key);
+          else
+            new Notice(
+              this.currentMenu(true) ? t(
+                "\u8BF7\u5148\u53D6\u6D88\u9009\u533A\uFF0C\u5C06\u5149\u6807\u653E\u5728\u8981\u63D2\u5165\u7D20\u6750\u7684\u4F4D\u7F6E\u3002",
+                "Clear the selection and place the cursor where you want to insert a snippet."
+              ) : t(
+                "\u8BF7\u5148\u5728\u7B14\u8BB0\u6216\u767D\u677F\u5361\u7247\u4E2D\u8FDB\u5165\u7F16\u8F91\u72B6\u6001\uFF0C\u518D\u8FD0\u884C\u6B64\u547D\u4EE4\u3002",
+                "Start editing a note or canvas card before running this command."
+              )
+            );
           return true;
         }
       });
@@ -8762,9 +8814,21 @@ module.exports = class NoteSnippets extends Plugin {
   }
   currentMenu(selection) {
     const leaf = this.app.workspace.activeLeaf;
-    return leaf && [...this.menus].find(
-      (m) => leaf.containerEl.contains(m.canvasFrame ?? m.view.dom) && (m.focused || m.view === leaf.view.editor?.cm) && !m.view.state.readOnly && m.view.state.selection.main.empty !== selection
+    if (!leaf) return;
+    const candidates = [...this.menus].filter(
+      (m) => leaf.containerEl.contains(m.canvasFrame ?? m.view.dom) && !m.view.state.readOnly
     );
+    let target = candidates.find((m) => m.focused) ?? candidates.find((m) => m.view === leaf.view.editor?.cm);
+    const selectionSet = leaf.view.canvas?.selection;
+    if (!target && selectionSet?.size === 1) {
+      const [node] = selectionSet;
+      const matches = candidates.filter(
+        (m) => node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom)
+      );
+      if (matches.length === 1) target = matches[0];
+    }
+    if (target && target.view.state.selection.main.empty !== selection)
+      return target;
   }
   editorFile(view) {
     const workspace = this.app.workspace;
