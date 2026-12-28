@@ -1471,6 +1471,12 @@ var require_profiles = __commonJS({
       const local = !lib || !enabled2(s, "local") ? [] : localEntries(lib, path);
       if (lib && enabled2(s, "local") && !(p.route && p.id === "nsHere") && owner?.canvas && owner.note?.path && owner.note.path !== path)
         local.push(...localEntries(lib, owner.note.path));
+      if (!within && ["default", "group", "file"].includes(p.source)) {
+        const file = plugin.app?.vault?.getFileByPath?.(
+          p.source === "default" ? s.source : p.file
+        );
+        if (file) within = plugin.sources?.get(file)?.indexed;
+      }
       const idx = sourceIndex(
         within ?? base,
         p.route && p.source !== "local" ? [] : local,
@@ -1769,6 +1775,7 @@ var require_directory = __commonJS({
   "src/directory.js"(exports2, module2) {
     var { searchKey } = require_format();
     var { describe } = require_source_picker();
+    var lastFolder = /* @__PURE__ */ new WeakMap();
     var cache = /* @__PURE__ */ new WeakMap();
     var children = /* @__PURE__ */ new WeakMap();
     function directory(plugin) {
@@ -1832,9 +1839,21 @@ var require_directory = __commonJS({
       if (!q) return (children.get(rows).get(folder) || []).slice();
       const byPath = term.includes("/");
       const exact = [], prefix = [], rest = [];
-      for (const row of rows) {
-        if (folder && (!row.location.startsWith(folder) || row.location === folder))
-          continue;
+      let scope = rows;
+      if (folder) {
+        let hit = lastFolder.get(rows);
+        if (hit?.folder !== folder) {
+          hit = {
+            folder,
+            items: rows.filter(
+              (r) => r.location !== folder && r.location.startsWith(folder)
+            )
+          };
+          lastFolder.set(rows, hit);
+        }
+        scope = hit.items;
+      }
+      for (const row of scope) {
         if (onlyFolders && row.type !== "folder") continue;
         if (byPath) {
           const path = row.fullPath, stem = row.type === "note" ? path.slice(0, -3) : path;
@@ -2009,7 +2028,76 @@ var require_hotkeys = __commonJS({
         });
       });
     }
+    function unusedBindings(plugin) {
+      const manager = plugin.app.hotkeyManager;
+      const keys = manager?.customKeys;
+      if (!keys || typeof keys !== "object") return [];
+      const prefix = plugin.manifest.id + ":profile-";
+      const known = new Set(plugin.settings.profiles.map((p) => p.id));
+      return Object.entries(keys).filter(([id, list]) => {
+        const key = id.slice(prefix.length);
+        return id.startsWith(prefix) && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key) && !known.has(key) && !plugin.app.commands?.commands?.[id] && Array.isArray(list) && list.length && list.every((b) => b && Array.isArray(b.modifiers));
+      }).map(([id, list]) => ({ id, snapshot: JSON.stringify(list), list }));
+    }
+    async function clearUnused(plugin, item) {
+      const h = plugin.app.hotkeyManager;
+      if (!unusedBindings(plugin).some(
+        (x) => x.id === item.id && x.snapshot === item.snapshot
+      ) || !["removeHotkeys", "setHotkeys", "save"].every(
+        (k) => typeof h[k] === "function"
+      ))
+        return false;
+      const old = JSON.parse(item.snapshot);
+      try {
+        h.removeHotkeys(item.id);
+        await h.save();
+        return !h.customKeys[item.id]?.length;
+      } catch (error) {
+        if (!h.customKeys[item.id]?.length) h.setHotkeys(item.id, old);
+        throw error;
+      }
+    }
+    function showUnused(tab, el) {
+      const { Setting, Platform, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
+      const plugin = tab.plugin;
+      for (const item of unusedBindings(plugin)) {
+        let confirm = false;
+        const captions = item.list.map(
+          (k) => label(k, Platform?.isMacOS || Platform?.isIosApp)
+        );
+        new Setting(el).setName(t2("\u5931\u6548\u5FEB\u6377\u952E \xB7 ", "Unused hotkey \xB7 ") + captions.join(" / ")).setDesc(
+          t2(
+            "\u5BF9\u5E94\u7684\u81EA\u5B9A\u4E49\u65B9\u6848\u5DF2\u4E0D\u5B58\u5728\u3002\u4EC5\u6E05\u9664\u6B64\u65B9\u6848\u7684\u7ED1\u5B9A\u3002",
+            "This profile no longer exists. Clear only its bindings."
+          )
+        ).addButton(
+          (b) => b.setButtonText(t2("\u6E05\u7406", "Clear")).onClick(async () => {
+            if (!confirm) {
+              confirm = true;
+              b.setWarning().setButtonText(t2("\u786E\u8BA4\u6E05\u7406", "Confirm removal"));
+              return;
+            }
+            b.setDisabled(true);
+            try {
+              if (!await clearUnused(plugin, item))
+                new Notice2(
+                  t2(
+                    "\u914D\u7F6E\u5DF2\u53D8\u5316\u6216\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u6E05\u7406\u3002",
+                    "Settings changed or removal is unavailable."
+                  )
+                );
+            } catch {
+              new Notice2(t2("\u5FEB\u6377\u952E\u4FDD\u5B58\u5931\u8D25", "Could not save hotkeys"));
+            }
+            tab.display();
+          })
+        );
+      }
+    }
     module2.exports = {
+      unusedBindings,
+      clearUnused,
+      showUnused,
       shortcutButton,
       readBindings,
       label,
@@ -4051,7 +4139,7 @@ var require_menu = __commonJS({
         this.switchProfile(key, false);
       }
       activationBinding(event) {
-        if (!this.canvasFrame && this.from === null || !this.plugin.manifest || !this.view.state.selection.main.empty)
+        if (this.from === null && !this.canvasFrame && !this.view.dom.closest(".canvas-node") || !this.plugin.manifest || !this.view.state.selection.main.empty)
           return;
         const modifiers = Keymap.getModifiers(event);
         for (const [id, , , key] of this.plugin.bindings?.() || activationCommands2) {
@@ -4233,6 +4321,8 @@ var require_menu = __commonJS({
               return;
             }
           }
+          if (!e.altKey && ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" || e.shiftKey && e.key === "Insert"))
+            return;
           if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
             this.close();
         }
@@ -4676,7 +4766,7 @@ var require_Sample_snippets = __commonJS({
 // src/profile-ui.js
 var require_profile_ui = __commonJS({
   "src/profile-ui.js"(exports2, module2) {
-    var { shortcutButton } = require_hotkeys();
+    var { shortcutButton, describeShortcut } = require_hotkeys();
     var { starts } = require_triggers();
     var { Modal, Setting, Notice: Notice2, FuzzySuggestModal } = require("obsidian");
     var {
@@ -5197,13 +5287,17 @@ var require_profile_ui = __commonJS({
         if (!core)
           row.addExtraButton(
             (b) => b.setIcon("trash").setTooltip(t2("\u5220\u9664\u65B9\u6848\uFF0C\u4E0D\u5220\u9664\u7D20\u6750", "Remove profile only")).onClick(() => {
+              const { captions } = describeShortcut(plugin, cmd);
               if (!row.settingEl.hasClass("ns-confirm")) {
                 row.settingEl.addClass("ns-confirm");
                 row.setDesc(
                   t2(
                     "\u518D\u70B9\u4E00\u6B21\u5220\u9664\u6B64\u65B9\u6848\uFF0C\u7D20\u6750\u4F1A\u4FDD\u7559",
                     "Click again to remove this profile only"
-                  )
+                  ) + (captions.length ? t2(
+                    "\u3002\u5220\u9664\u540E\u53EF\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u6E05\u7406\u5931\u6548\u5FEB\u6377\u952E ",
+                    ". After deletion, review unused hotkeys in Controls: "
+                  ) + captions.join(", ") : "")
                 );
                 return;
               }
@@ -6375,7 +6469,7 @@ var require_settings = __commonJS({
       Notice: Notice2,
       normalizePath
     } = require("obsidian");
-    var { shortcutButton } = require_hotkeys();
+    var { shortcutButton, showUnused } = require_hotkeys();
     var { enabled: enabled2, toggleModule, changeBase } = require_features();
     var triggerCommands = {
       trigger: "search-snippets",
@@ -6650,6 +6744,7 @@ var require_settings = __commonJS({
         section(el, t2("\u6253\u5F00\u5019\u9009", "Open suggestions"));
         this.hints = el.createDiv({ cls: "ns-hints" });
         this.keyHints();
+        showUnused(this, el);
         new Setting(el).setName(t2("\u8F93\u5165\u5B57\u7B26\u65F6\u89E6\u53D1", "Open suggestions when typing triggers")).setDesc(
           t2(
             "\u5173\u95ED\u540E\u53EA\u4F7F\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E\u3002",
@@ -8801,12 +8896,14 @@ module.exports = class NoteSnippets extends Plugin {
     const candidates = [...this.menus].filter(
       (m) => leaf.containerEl.contains(m.canvasFrame ?? m.view.dom) && !m.view.state.readOnly
     );
-    let target = candidates.find((m) => m.focused) ?? candidates.find((m) => m.view === leaf.view.editor?.cm);
+    let target = candidates.find((m) => m.focused);
+    if (!target && !leaf.view.canvas)
+      target = candidates.find((m) => m.view === leaf.view.editor?.cm);
     const selectionSet = leaf.view.canvas?.selection;
     if (!target && selectionSet?.size === 1) {
       const [node] = selectionSet;
       const matches = candidates.filter(
-        (m) => node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom)
+        (m) => node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom) && m.view.dom.isConnected !== false
       );
       if (matches.length === 1) target = matches[0];
     }

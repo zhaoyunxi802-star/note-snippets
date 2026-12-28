@@ -4,6 +4,8 @@
 
 Halfway through a proof, you know you need a matrix but have to stop and type its LaTeX scaffolding. Writing a review, you remember last week’s comparison table but forget which note contains it. **Type a few familiar characters at the cursor to preview and insert the material you use again and again.**
 
+![Type //set, preview the symbol and press Enter to insert LaTeX](assets/quick-start.gif)
+
 | What you remember | How to use it |
 | --- | --- |
 | Part of a formula | Type `//set` to find a saved `\setminus`. Preview the symbol and insert the LaTeX source. |

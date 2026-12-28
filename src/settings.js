@@ -5,7 +5,7 @@ const {
   Notice,
   normalizePath,
 } = require("obsidian");
-const { shortcutButton } = require("./hotkeys");
+const { shortcutButton, showUnused } = require("./hotkeys");
 const { enabled, toggleModule, changeBase } = require("./features");
 const triggerCommands = {
   trigger: "search-snippets",
@@ -328,6 +328,7 @@ class SnippetSettings extends PluginSettingTab {
     section(el, t("打开候选", "Open suggestions"));
     this.hints = el.createDiv({ cls: "ns-hints" });
     this.keyHints();
+    showUnused(this, el);
     new Setting(el)
       .setName(t("输入字符时触发", "Open suggestions when typing triggers"))
       .setDesc(

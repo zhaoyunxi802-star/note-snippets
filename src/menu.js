@@ -1499,7 +1499,9 @@ class SnippetMenu extends SearchNavigation {
   }
   activationBinding(event) {
     if (
-      (!this.canvasFrame && this.from === null) ||
+      (this.from === null &&
+        !this.canvasFrame &&
+        !this.view.dom.closest(".canvas-node")) ||
       !this.plugin.manifest ||
       !this.view.state.selection.main.empty
     )
@@ -1756,6 +1758,14 @@ class SnippetMenu extends SearchNavigation {
           return;
         }
       }
+      // Let CodeMirror handle paste. The resulting transaction updates
+      // the active query, or closes it for multiline content.
+      if (
+        !e.altKey &&
+        (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") ||
+          (e.shiftKey && e.key === "Insert"))
+      )
+        return;
       if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
         this.close();
     }

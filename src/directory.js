@@ -1,6 +1,7 @@
 const { searchKey } = require("./format");
 const { describe } = require("./source-picker");
-const cache = new WeakMap(),
+const lastFolder = new WeakMap(),
+  cache = new WeakMap(),
   children = new WeakMap();
 function directory(plugin) {
   const index = plugin.index;
@@ -69,9 +70,22 @@ function lookup(plugin, raw, folder = "") {
   const exact = [],
     prefix = [],
     rest = [];
-  for (const row of rows) {
-    if (folder && (!row.location.startsWith(folder) || row.location === folder))
-      continue;
+  // Retain only the last scope per index, even across deep navigation.
+  let scope = rows;
+  if (folder) {
+    let hit = lastFolder.get(rows);
+    if (hit?.folder !== folder) {
+      hit = {
+        folder,
+        items: rows.filter(
+          (r) => r.location !== folder && r.location.startsWith(folder),
+        ),
+      };
+      lastFolder.set(rows, hit);
+    }
+    scope = hit.items;
+  }
+  for (const row of scope) {
     if (onlyFolders && row.type !== "folder") continue;
     if (byPath) {
       const path = row.fullPath,

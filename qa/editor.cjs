@@ -142,7 +142,13 @@ function key(k, opt = {}) {
     ...opt,
   });
   (menu.pickTarget || editor.contentDOM).dispatchEvent(e);
-  if (!e.defaultPrevented && k.length === 1 && !opt.isComposing)
+  if (
+    !e.defaultPrevented &&
+    k.length === 1 &&
+    !opt.ctrlKey &&
+    !opt.metaKey &&
+    !opt.isComposing
+  )
     editor.dispatch(editor.state.replaceSelection(k));
   return e.defaultPrevented;
 }
@@ -811,6 +817,16 @@ function reset() {
   key("Enter");
   assert.equal(value(), "\\lvert \\rvert ");
   reset();
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+    menu.activate("trigger");
+    assert(!key("v", mods));
+    assert.notEqual(menu.from, null);
+    commit("abs", "input.paste");
+    await tick();
+    key("Enter");
+    assert.equal(value(), "\\lvert \\rvert ");
+    reset();
+  }
   commit("；；", "input.paste");
   await tick();
   assert.equal(menu.from, null);

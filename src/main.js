@@ -278,14 +278,16 @@ module.exports = class NoteSnippets extends Plugin {
     );
     // A palette can take focus away from a Canvas editor. Never guess
     // between cards or target the last editor after a deselection.
-    let target =
-      candidates.find((m) => m.focused) ??
-      candidates.find((m) => m.view === leaf.view.editor?.cm);
+    let target = candidates.find((m) => m.focused);
+    if (!target && !leaf.view.canvas)
+      target = candidates.find((m) => m.view === leaf.view.editor?.cm);
     const selectionSet = leaf.view.canvas?.selection;
     if (!target && selectionSet?.size === 1) {
       const [node] = selectionSet;
-      const matches = candidates.filter((m) =>
-        node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom),
+      const matches = candidates.filter(
+        (m) =>
+          node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom) &&
+          m.view.dom.isConnected !== false,
       );
       if (matches.length === 1) target = matches[0];
     }

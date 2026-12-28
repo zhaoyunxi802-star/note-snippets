@@ -1,4 +1,4 @@
-const { shortcutButton } = require("./hotkeys");
+const { shortcutButton, describeShortcut } = require("./hotkeys");
 const { starts } = require("./triggers");
 const { Modal, Setting, Notice, FuzzySuggestModal } = require("obsidian");
 const {
@@ -605,13 +605,20 @@ function profileSettings(tab, el) {
           .setIcon("trash")
           .setTooltip(t("删除方案，不删除素材", "Remove profile only"))
           .onClick(() => {
+            const { captions } = describeShortcut(plugin, cmd);
             if (!row.settingEl.hasClass("ns-confirm")) {
               row.settingEl.addClass("ns-confirm");
               row.setDesc(
                 t(
                   "再点一次删除此方案，素材会保留",
                   "Click again to remove this profile only",
-                ),
+                ) +
+                  (captions.length
+                    ? t(
+                        "。删除后可在「按键与编辑」清理失效快捷键 ",
+                        ". After deletion, review unused hotkeys in Controls: ",
+                      ) + captions.join(", ")
+                    : ""),
               );
               return;
             }
