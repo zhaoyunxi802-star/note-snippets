@@ -369,6 +369,13 @@ function findRows(
     owner.note.path !== path
   )
     local.push(...localEntries(lib, owner.note.path));
+  // Reuse the existing per-note index, without widening a path restriction.
+  if (!within && ["default", "group", "file"].includes(p.source)) {
+    const file = plugin.app?.vault?.getFileByPath?.(
+      p.source === "default" ? s.source : p.file,
+    );
+    if (file) within = plugin.sources?.get(file)?.indexed;
+  }
   const idx = sourceIndex(
     within ?? base,
     p.route && p.source !== "local" ? [] : local,

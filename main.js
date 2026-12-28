@@ -1471,6 +1471,12 @@ var require_profiles = __commonJS({
       const local = !lib || !enabled2(s, "local") ? [] : localEntries(lib, path);
       if (lib && enabled2(s, "local") && !(p.route && p.id === "nsHere") && owner?.canvas && owner.note?.path && owner.note.path !== path)
         local.push(...localEntries(lib, owner.note.path));
+      if (!within && ["default", "group", "file"].includes(p.source)) {
+        const file = plugin.app?.vault?.getFileByPath?.(
+          p.source === "default" ? s.source : p.file
+        );
+        if (file) within = plugin.sources?.get(file)?.indexed;
+      }
       const idx = sourceIndex(
         within ?? base,
         p.route && p.source !== "local" ? [] : local,
@@ -1769,6 +1775,7 @@ var require_directory = __commonJS({
   "src/directory.js"(exports2, module2) {
     var { searchKey } = require_format();
     var { describe } = require_source_picker();
+    var lastFolder = /* @__PURE__ */ new WeakMap();
     var cache = /* @__PURE__ */ new WeakMap();
     var children = /* @__PURE__ */ new WeakMap();
     function directory(plugin) {
@@ -1832,9 +1839,21 @@ var require_directory = __commonJS({
       if (!q) return (children.get(rows).get(folder) || []).slice();
       const byPath = term.includes("/");
       const exact = [], prefix = [], rest = [];
-      for (const row of rows) {
-        if (folder && (!row.location.startsWith(folder) || row.location === folder))
-          continue;
+      let scope = rows;
+      if (folder) {
+        let hit = lastFolder.get(rows);
+        if (hit?.folder !== folder) {
+          hit = {
+            folder,
+            items: rows.filter(
+              (r) => r.location !== folder && r.location.startsWith(folder)
+            )
+          };
+          lastFolder.set(rows, hit);
+        }
+        scope = hit.items;
+      }
+      for (const row of scope) {
         if (onlyFolders && row.type !== "folder") continue;
         if (byPath) {
           const path = row.fullPath, stem = row.type === "note" ? path.slice(0, -3) : path;
@@ -2009,7 +2028,76 @@ var require_hotkeys = __commonJS({
         });
       });
     }
+    function unusedBindings(plugin) {
+      const manager = plugin.app.hotkeyManager;
+      const keys = manager?.customKeys;
+      if (!keys || typeof keys !== "object") return [];
+      const prefix = plugin.manifest.id + ":profile-";
+      const known = new Set(plugin.settings.profiles.map((p) => p.id));
+      return Object.entries(keys).filter(([id, list]) => {
+        const key = id.slice(prefix.length);
+        return id.startsWith(prefix) && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key) && !known.has(key) && !plugin.app.commands?.commands?.[id] && Array.isArray(list) && list.length && list.every((b) => b && Array.isArray(b.modifiers));
+      }).map(([id, list]) => ({ id, snapshot: JSON.stringify(list), list }));
+    }
+    async function clearUnused(plugin, item) {
+      const h = plugin.app.hotkeyManager;
+      if (!unusedBindings(plugin).some(
+        (x) => x.id === item.id && x.snapshot === item.snapshot
+      ) || !["removeHotkeys", "setHotkeys", "save"].every(
+        (k) => typeof h[k] === "function"
+      ))
+        return false;
+      const old = JSON.parse(item.snapshot);
+      try {
+        h.removeHotkeys(item.id);
+        await h.save();
+        return !h.customKeys[item.id]?.length;
+      } catch (error) {
+        if (!h.customKeys[item.id]?.length) h.setHotkeys(item.id, old);
+        throw error;
+      }
+    }
+    function showUnused(tab, el) {
+      const { Setting, Platform, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
+      const plugin = tab.plugin;
+      for (const item of unusedBindings(plugin)) {
+        let confirm = false;
+        const captions = item.list.map(
+          (k) => label(k, Platform?.isMacOS || Platform?.isIosApp)
+        );
+        new Setting(el).setName(t2("\u5931\u6548\u5FEB\u6377\u952E \xB7 ", "Unused hotkey \xB7 ") + captions.join(" / ")).setDesc(
+          t2(
+            "\u5BF9\u5E94\u7684\u81EA\u5B9A\u4E49\u65B9\u6848\u5DF2\u4E0D\u5B58\u5728\u3002\u4EC5\u6E05\u9664\u6B64\u65B9\u6848\u7684\u7ED1\u5B9A\u3002",
+            "This profile no longer exists. Clear only its bindings."
+          )
+        ).addButton(
+          (b) => b.setButtonText(t2("\u6E05\u7406", "Clear")).onClick(async () => {
+            if (!confirm) {
+              confirm = true;
+              b.setWarning().setButtonText(t2("\u786E\u8BA4\u6E05\u7406", "Confirm removal"));
+              return;
+            }
+            b.setDisabled(true);
+            try {
+              if (!await clearUnused(plugin, item))
+                new Notice2(
+                  t2(
+                    "\u914D\u7F6E\u5DF2\u53D8\u5316\u6216\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u6E05\u7406\u3002",
+                    "Settings changed or removal is unavailable."
+                  )
+                );
+            } catch {
+              new Notice2(t2("\u5FEB\u6377\u952E\u4FDD\u5B58\u5931\u8D25", "Could not save hotkeys"));
+            }
+            tab.display();
+          })
+        );
+      }
+    }
     module2.exports = {
+      unusedBindings,
+      clearUnused,
+      showUnused,
       shortcutButton,
       readBindings,
       label,
@@ -2445,6 +2533,10 @@ var require_config = __commonJS({
       localTrigger: "",
       aliasSeparator: "|",
       confirmKey: "both",
+      visibleRows: 6,
+      paging: false,
+      pagePrev: "",
+      pageNext: "",
       characterTriggers: true,
       dualTriggers: false,
       deleteTagged: false,
@@ -2477,7 +2569,7 @@ var require_config = __commonJS({
       ].filter(Boolean);
       if (typeof s.trigger !== "string" || typeof s.browseTrigger !== "string" || list.some((v) => typeof v !== "string" || /\s/.test(v)))
         throw Error("\u89E6\u53D1\u7B26\u4E0D\u80FD\u5305\u542B\u7A7A\u767D / No whitespace in triggers");
-      const pair = collision(list, s.dualTriggers);
+      const pair = collision(list, s.dualTriggers) || collision([s.pagePrev, s.pageNext], s.dualTriggers);
       if (pair) throw Error("\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger conflict \xB7 " + pair.join(" = "));
       if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
         throw Error("\u522B\u540D\u5206\u9694\u7B26\u65E0\u6548 / Invalid separator");
@@ -2541,6 +2633,14 @@ var require_config = __commonJS({
       );
       assert(!s.source || validPath(s.source) && /\.md$/i.test(s.source));
       assert(!s.sourceTag || /^#[\p{L}\p{N}\p{M}_/-]+$/u.test(s.sourceTag));
+      assert(
+        Number.isInteger(s.visibleRows) && s.visibleRows >= 0 && s.visibleRows <= 20
+      );
+      assert(
+        typeof s.paging === "boolean" && [s.pagePrev, s.pageNext].every(
+          (k) => typeof k === "string" && (k === "" || /^\S$/u.test(k))
+        ) && (!s.pagePrev || s.pagePrev !== s.pageNext)
+      );
       assert(["both", "space", "enter"].includes(s.confirmKey));
       for (const k of [
         "advanced",
@@ -2972,6 +3072,13 @@ var require_menu = __commonJS({
           view.contentDOM.addEventListener(
             "compositionstart",
             () => {
+              this.pageComposition = this.from !== null && this.pageSize && this.rows.length > this.pageSize && (this.plugin.settings.pageNext || this.plugin.settings.pagePrev) && this.view.state.selection.main.empty ? {
+                start: this.from,
+                head: this.head,
+                query: this.query(),
+                selected: this.selected,
+                popup: this.popup
+              } : null;
               this.compositionActive = true;
               this.first = null;
               this.committed = null;
@@ -2982,6 +3089,21 @@ var require_menu = __commonJS({
             "compositionend",
             (event) => {
               this.compositionActive = false;
+              const before = this.pageComposition;
+              this.pageComposition = null;
+              if (before && event.data?.length === 1) {
+                const dir = this.pageDirection({ key: event.data });
+                if (dir)
+                  this.win.setTimeout(() => {
+                    if (this.popup !== before.popup || !this.focused || this.from !== before.start || this.head !== before.head + 1 || this.query() !== before.query + event.data || this.view.state.readOnly || this.compositionActive)
+                      return;
+                    this.replace(before.head, this.head, "");
+                    this.refresh();
+                    if (this.selected !== before.selected && this.rows.length > before.selected)
+                      this.select(before.selected);
+                    this.flipPage(dir);
+                  });
+              }
               if (!event.data) this.committed = null;
               queueMicrotask(() => this.afterTyping());
               if (this.from !== null) this.schedule();
@@ -3201,7 +3323,75 @@ var require_menu = __commonJS({
         this.draw();
         this.position();
       }
+      get pageSize() {
+        const s = this.plugin.settings;
+        return s.paging && !this.plugin.modal && this.profile?.sort !== "fixed" ? s.visibleRows || 6 : 0;
+      }
+      get pageStart() {
+        return this.pageSize ? Math.floor(this.selected / this.pageSize) * this.pageSize : 0;
+      }
+      pageDirection(e) {
+        if (!this.pageSize || this.rows.length <= this.pageSize || e.ctrlKey || e.altKey || e.metaKey)
+          return 0;
+        if (e.key === "PageUp") return -1;
+        if (e.key === "PageDown") return 1;
+        const s = this.plugin.settings;
+        if (!s.pagePrev && !s.pageNext) return 0;
+        let k = e.key;
+        if (e.keyCode === 229 || k === "Process" || k === "Unidentified") {
+          const pair = {
+            BracketLeft: "[{",
+            BracketRight: "]}",
+            Semicolon: ";:",
+            Comma: ",<",
+            Period: ".>",
+            Minus: "-_",
+            Equal: "=+",
+            Backquote: "`~",
+            Quote: `'"`
+          }[e.code];
+          k = this.dual && pair ? pair[Number(!!e.shiftKey)] : this.selectionKey(e);
+        }
+        if (!k || k.length !== 1) return 0;
+        const key = fold(k, this.dual);
+        return key === fold(s.pagePrev || "", this.dual) ? -1 : key === fold(s.pageNext || "", this.dual) ? 1 : 0;
+      }
+      flipPage(direction) {
+        const target = this.pageStart + direction * this.pageSize;
+        if (target >= 0 && target < this.rows.length) this.select(target);
+      }
+      drawPages() {
+        const size = this.pageSize;
+        if (!size || this.rows.length <= size) return;
+        const doc = this.popup.ownerDocument, footer = doc.createElement("div"), s = this.plugin.settings;
+        footer.className = "ns-pages";
+        const add = (dir, key, title) => {
+          const b = doc.createElement("button");
+          b.type = "button";
+          b.tabIndex = -1;
+          b.textContent = dir < 0 ? "\u2039 " + key : key + " \u203A";
+          b.title = title;
+          b.setAttribute("aria-label", title);
+          b.disabled = dir < 0 ? this.pageStart === 0 : this.pageStart + size >= this.rows.length;
+          b.onclick = (e) => {
+            e.stopPropagation();
+            this.flipPage(dir);
+          };
+          footer.append(b);
+        };
+        add(-1, s.pagePrev || "PgUp", t2("\u4E0A\u4E00\u9875", "Previous page"));
+        docLabel(
+          footer,
+          this.pageStart / size + 1 + " / " + Math.ceil(this.rows.length / size)
+        );
+        add(1, s.pageNext || "PgDn", t2("\u4E0B\u4E00\u9875", "Next page"));
+        this.popup.append(footer);
+      }
       directKey(row, i) {
+        if (this.pageSize) {
+          if (i < this.pageStart || i >= this.pageStart + this.pageSize) return "";
+          i -= this.pageStart;
+        }
         if (!this.pick || row.type !== "entry") return "";
         return this.keys.direct[row.slot ?? i] || "";
       }
@@ -3271,7 +3461,7 @@ var require_menu = __commonJS({
         previous?.classList.remove("is-selected");
         previous?.setAttribute("aria-selected", "false");
         this.selected = (i + this.rows.length) % this.rows.length;
-        if (this.selected < this.firstRendered || this.selected >= this.rendered + 35) {
+        if (this.pageSize && this.pageStart !== this.firstRendered || this.selected < this.firstRendered || this.selected >= this.rendered + 35) {
           this.draw();
           this.position();
           return;
@@ -3365,6 +3555,7 @@ var require_menu = __commonJS({
         this.refresh();
       }
       close(restore = true) {
+        this.pageComposition = null;
         this.releasePickFocus(restore);
         this.committed = null;
         this.releasePreviews();
@@ -3493,6 +3684,7 @@ var require_menu = __commonJS({
           });
           this.popup.addEventListener("scroll", () => {
             const pop = this.popup;
+            if (this.pageSize) return;
             if (pop && !this.sourceInput && this.firstRendered > 0 && pop.scrollTop < 8) {
               const height = pop.scrollHeight;
               this.appendRows(
@@ -3513,7 +3705,8 @@ var require_menu = __commonJS({
             if (row) {
               const index = Number(row.dataset.index);
               const action = e.target.closest("button[data-action]")?.dataset.action;
-              if (action) {
+              const more = e.target.closest(".ns-more");
+              if (action || more) {
                 if (this.selected !== index) {
                   this.resetDelete();
                   this.items.children[this.selected - this.firstRendered]?.classList.remove("is-selected");
@@ -3522,7 +3715,21 @@ var require_menu = __commonJS({
                   row.classList.add("is-selected");
                   row.setAttribute("aria-selected", "true");
                 }
+                if (more) {
+                  if (this.deleteAction?.row === this.rows[index])
+                    this.resetDelete();
+                  else
+                    this.selectAction(
+                      this.rows[index],
+                      row.querySelector("button[data-action]")
+                    );
+                  return;
+                }
                 void this.runAction(this.rows[index], action);
+                return;
+              }
+              if (e.target.closest(".ns-action-layer") || this.deleteAction?.row === this.rows[index]) {
+                this.resetDelete();
                 return;
               }
               this.resetDelete();
@@ -3564,6 +3771,7 @@ var require_menu = __commonJS({
           bar.append(b);
         }
         this.navBar();
+        this.drawPages();
         this.popup.scrollTop = 0;
         this.firstRendered = 0;
         this.rendered = 0;
@@ -3603,15 +3811,18 @@ var require_menu = __commonJS({
           },
           { root: this.popup, rootMargin: "80px" }
         );
-        this.firstRendered = Math.max(0, this.selected - 34);
-        this.appendRows(this.firstRendered, this.firstRendered + 35);
+        this.firstRendered = this.pageSize ? this.pageStart : Math.max(0, this.selected - 34);
+        this.appendRows(
+          this.firstRendered,
+          this.firstRendered + (this.pageSize || 35)
+        );
         this.reveal(this.popup.querySelector(".is-selected"));
       }
       reveal(item) {
         if (!item || !this.popup) return;
         const box = this.popup.getBoundingClientRect(), rect = item.getBoundingClientRect();
         const top = box.top + (this.popup.querySelector(".ns-bar")?.offsetHeight || 0) + 4;
-        const bottom = box.bottom - (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0);
+        const bottom = box.bottom - (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0) - (this.popup.querySelector(".ns-pages")?.offsetHeight || 0);
         if (rect.top < top) this.popup.scrollTop += rect.top - top;
         else if (rect.bottom > bottom - 4)
           this.popup.scrollTop += Math.min(
@@ -3742,6 +3953,22 @@ var require_menu = __commonJS({
             actions.push("promote");
           if (enabled2(this.plugin.settings, "custom") && this.plugin.settings.showBind === true && !this.plugin.modal && row.type === "entry" && row.entry?.key && !row.entry.localId && !row.origins && this.profile.sort !== "fixed")
             actions.push("bind");
+          let layer = item;
+          if (actions.length && !this.items.classList.contains("ns-grid")) {
+            item.classList.add("ns-has-actions");
+            const more = item.ownerDocument.createElement("button");
+            more.type = "button";
+            more.tabIndex = -1;
+            more.className = "ns-more";
+            more.textContent = "\u22EF";
+            more.title = t2("\u66F4\u591A\u64CD\u4F5C\uFF08\u2192\uFF09", "More actions (\u2192)");
+            more.setAttribute("aria-label", more.title);
+            more.setAttribute("aria-expanded", "false");
+            layer = item.ownerDocument.createElement("div");
+            layer.className = "ns-action-layer";
+            layer.hidden = true;
+            item.append(layer, more);
+          }
           for (const action of actions) {
             const button = item.ownerDocument.createElement("button");
             button.type = "button";
@@ -3751,7 +3978,7 @@ var require_menu = __commonJS({
             button.setAttribute("aria-label", this.actionLabel(action));
             button.textContent = this.actionLabel(action);
             button.title = button.textContent + (action === "bind" ? " Ctrl+Shift+B" : action === "edit" ? " Ctrl+Shift+E" : "") + " \xB7 " + row.source.path;
-            item.append(button);
+            layer.append(button);
           }
         });
         if (prepend) {
@@ -3767,17 +3994,29 @@ var require_menu = __commonJS({
         if (action === "promote") return t2("\u8F6C\u901A\u7528", "Promote");
         return action === "delete" ? t2("\u5220\u9664", "Delete") : t2("\u7F16\u8F91", "Edit");
       }
+      setActionLayer(button, open) {
+        const layer = button.closest(".ns-action-layer");
+        if (!layer) return;
+        layer.hidden = !open;
+        const more = layer.nextElementSibling;
+        more.setAttribute("aria-expanded", String(open));
+        more.textContent = open ? "\xD7" : "\u22EF";
+        more.title = open ? t2("\u8FD4\u56DE\u7D20\u6750\uFF08Esc\uFF09", "Back to snippet (Esc)") : t2("\u66F4\u591A\u64CD\u4F5C\uFF08\u2192\uFF09", "More actions (\u2192)");
+        more.setAttribute("aria-label", more.title);
+      }
       selectAction(row, button) {
         this.resetDelete();
         if (!button) return;
         const action = button.dataset.action;
         this.deleteAction = { row, button, action };
+        this.setActionLayer(button, true);
         button.classList.add("is-armed");
         button.textContent = (action === "delete" ? t2("\u786E\u8BA4\u5220\u9664", "Confirm deletion") : this.actionLabel(action)) + " \u21B5";
       }
       resetDelete() {
         if (!this.deleteAction) return;
         const { button, action } = this.deleteAction;
+        this.setActionLayer(button, false);
         button.classList.remove("is-armed");
         button.setAttribute("aria-label", this.actionLabel(action));
         button.textContent = this.actionLabel(action);
@@ -3901,8 +4140,31 @@ var require_menu = __commonJS({
       get popupHost() {
         return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument).body;
       }
+      fitRows() {
+        const pop = this.popup, items = this.items, limit = this.plugin.settings.visibleRows ?? 6;
+        if (!limit || this.sourceInput || !items?.isConnected || items.childElementCount <= limit) {
+          pop.style.removeProperty("--ns-row-height-limit");
+          return;
+        }
+        const children = items.children, first = children[0].getBoundingClientRect();
+        let count = 1, top = first.top, bottom = first.bottom;
+        for (let i = 1; i < children.length; i++) {
+          const rect = children[i].getBoundingClientRect();
+          if (rect.top > top + 1) {
+            if (++count > limit) break;
+            top = rect.top;
+          }
+          bottom = Math.max(bottom, rect.bottom);
+        }
+        const chrome = pop.scrollHeight - items.offsetHeight + pop.offsetHeight - pop.clientHeight;
+        pop.style.setProperty(
+          "--ns-row-height-limit",
+          Math.ceil(chrome + bottom - first.top) + "px"
+        );
+      }
       position() {
         if (!this.popup) return;
+        this.fitRows();
         const pop = this.popup;
         const caret = this.view.coordsAtPos(this.head);
         const anchor = this.profile?.id === "nsLocation" ? this.view.coordsAtPos(this.from) : null;
@@ -4051,7 +4313,7 @@ var require_menu = __commonJS({
         this.switchProfile(key, false);
       }
       activationBinding(event) {
-        if (!this.canvasFrame && this.from === null || !this.plugin.manifest || !this.view.state.selection.main.empty)
+        if (this.from === null && !this.canvasFrame && !this.view.dom.closest(".canvas-node") || !this.plugin.manifest || !this.view.state.selection.main.empty)
           return;
         const modifiers = Keymap.getModifiers(event);
         for (const [id, , , key] of this.plugin.bindings?.() || activationCommands2) {
@@ -4078,6 +4340,14 @@ var require_menu = __commonJS({
           e.stopImmediatePropagation();
         };
         if (e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified") {
+          if (this.from !== null && this.focused) {
+            const dir = this.pageDirection(e);
+            if (dir) {
+              eat();
+              if (!e.repeat) this.flipPage(dir);
+              return;
+            }
+          }
           const key = this.selectionKey(e);
           if (!key || !this.focused) return;
           this.refresh();
@@ -4124,6 +4394,12 @@ var require_menu = __commonJS({
           this.refresh();
           if (this.from !== null && !modified) {
             const row = this.rows[this.selected];
+            const dir = this.pageDirection(e);
+            if (dir) {
+              eat();
+              if (!e.repeat) this.flipPage(dir);
+              return;
+            }
             if (!e.shiftKey && !this.deleteAction && e.key === "ArrowLeft" && this.hasParent) {
               eat();
               if (!e.repeat) this.goBack();
@@ -4233,6 +4509,8 @@ var require_menu = __commonJS({
               return;
             }
           }
+          if (!e.altKey && ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" || e.shiftKey && e.key === "Insert"))
+            return;
           if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
             this.close();
         }
@@ -4676,7 +4954,7 @@ var require_Sample_snippets = __commonJS({
 // src/profile-ui.js
 var require_profile_ui = __commonJS({
   "src/profile-ui.js"(exports2, module2) {
-    var { shortcutButton } = require_hotkeys();
+    var { shortcutButton, describeShortcut } = require_hotkeys();
     var { starts } = require_triggers();
     var { Modal, Setting, Notice: Notice2, FuzzySuggestModal } = require("obsidian");
     var {
@@ -5197,13 +5475,17 @@ var require_profile_ui = __commonJS({
         if (!core)
           row.addExtraButton(
             (b) => b.setIcon("trash").setTooltip(t2("\u5220\u9664\u65B9\u6848\uFF0C\u4E0D\u5220\u9664\u7D20\u6750", "Remove profile only")).onClick(() => {
+              const { captions } = describeShortcut(plugin, cmd);
               if (!row.settingEl.hasClass("ns-confirm")) {
                 row.settingEl.addClass("ns-confirm");
                 row.setDesc(
                   t2(
                     "\u518D\u70B9\u4E00\u6B21\u5220\u9664\u6B64\u65B9\u6848\uFF0C\u7D20\u6750\u4F1A\u4FDD\u7559",
                     "Click again to remove this profile only"
-                  )
+                  ) + (captions.length ? t2(
+                    "\u3002\u5220\u9664\u540E\u53EF\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u6E05\u7406\u5931\u6548\u5FEB\u6377\u952E ",
+                    ". After deletion, review unused hotkeys in Controls: "
+                  ) + captions.join(", ") : "")
                 );
                 return;
               }
@@ -6375,7 +6657,7 @@ var require_settings = __commonJS({
       Notice: Notice2,
       normalizePath
     } = require("obsidian");
-    var { shortcutButton } = require_hotkeys();
+    var { shortcutButton, showUnused } = require_hotkeys();
     var { enabled: enabled2, toggleModule, changeBase } = require_features();
     var triggerCommands = {
       trigger: "search-snippets",
@@ -6390,7 +6672,7 @@ var require_settings = __commonJS({
     var exampleEn = require_Sample_snippets();
     var { profileSettings } = require_profile_ui();
     var { defaults, validTriggers } = require_config();
-    var { example } = require_triggers();
+    var { example, fold } = require_triggers();
     var manager = require_manager();
     var SourcePicker = class extends FuzzySuggestModal {
       constructor(app, choose) {
@@ -6650,6 +6932,69 @@ var require_settings = __commonJS({
         section(el, t2("\u6253\u5F00\u5019\u9009", "Open suggestions"));
         this.hints = el.createDiv({ cls: "ns-hints" });
         this.keyHints();
+        showUnused(this, el);
+        new Setting(el).setName(t2("\u5019\u9009\u6D4F\u89C8\u65B9\u5F0F", "Browse results")).addDropdown(
+          (d) => d.addOption("scroll", t2("\u8FDE\u7EED\u6EDA\u52A8", "Scroll")).addOption("page", t2("\u5206\u9875", "Pages")).setValue(p.settings.paging ? "page" : "scroll").onChange(async (v) => {
+            await this.save("paging", v === "page");
+            this.display();
+          })
+        );
+        if (p.settings.paging) {
+          for (const [k, other, title, fallback] of [
+            [
+              "pagePrev",
+              "pageNext",
+              t2("\u4E0A\u4E00\u9875\u5B57\u7B26", "Previous page character"),
+              "PageUp"
+            ],
+            [
+              "pageNext",
+              "pagePrev",
+              t2("\u4E0B\u4E00\u9875\u5B57\u7B26", "Next page character"),
+              "PageDown"
+            ]
+          ]) {
+            new Setting(el).setName(title).setDesc(
+              t2(
+                "\u591A\u9875\u65F6\u4F18\u5148\u7528\u4E8E\u7FFB\u9875\u3002\u7559\u7A7A\u4ECD\u53EF\u6309 ",
+                "Reserved while multiple pages are available. Always available: "
+              ) + fallback
+            ).addText((b) => {
+              b.setValue(p.settings[k] || "").setPlaceholder(fallback);
+              b.inputEl.addEventListener("change", async () => {
+                const v = b.inputEl.value;
+                if (v && (!/^\S$/u.test(v) || fold(v, p.settings.dualTriggers) === fold(p.settings[other] || "", p.settings.dualTriggers) || v === "/" || v === p.settings.aliasSeparator || [
+                  p.settings.browseTrigger,
+                  p.settings.hereTrigger,
+                  p.settings.locationTrigger,
+                  p.settings.vaultTrigger
+                ].some((x) => x && x === p.settings.trigger + v))) {
+                  new Notice2(
+                    t2(
+                      "\u8BF7\u586B\u4E00\u4E2A\u4E0D\u4E0E\u53E6\u4E00\u7FFB\u9875\u952E\u6216\u641C\u7D22\u7B26\u53F7\u51B2\u7A81\u7684\u5B57\u7B26\u3002",
+                      "Use one character distinct from the other page key and search delimiters."
+                    )
+                  );
+                  b.setValue(p.settings[k]);
+                  return;
+                }
+                await this.save(k, v);
+              });
+            });
+          }
+        }
+        new Setting(el).setName(t2("\u5019\u9009\u7A97\u53E3\u663E\u793A\u884C\u6570", "Visible suggestion rows")).setDesc(
+          t2(
+            "\u9ED8\u8BA4 6 \u884C\u3002\u5206\u9875\u65F6\u300C\u81EA\u52A8\u300D\u6309\u6BCF\u9875 6 \u6761\u3002\u957F\u5185\u5BB9\u53EF\u5728\u9875\u5185\u6EDA\u52A8\u3002",
+            "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews."
+          )
+        ).addDropdown((d) => {
+          d.addOption("0", t2("\u81EA\u52A8", "Auto"));
+          for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
+          d.setValue(String(p.settings.visibleRows ?? 6)).onChange(
+            (v) => this.save("visibleRows", Number(v))
+          );
+        });
         new Setting(el).setName(t2("\u8F93\u5165\u5B57\u7B26\u65F6\u89E6\u53D1", "Open suggestions when typing triggers")).setDesc(
           t2(
             "\u5173\u95ED\u540E\u53EA\u4F7F\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E\u3002",
@@ -8801,12 +9146,14 @@ module.exports = class NoteSnippets extends Plugin {
     const candidates = [...this.menus].filter(
       (m) => leaf.containerEl.contains(m.canvasFrame ?? m.view.dom) && !m.view.state.readOnly
     );
-    let target = candidates.find((m) => m.focused) ?? candidates.find((m) => m.view === leaf.view.editor?.cm);
+    let target = candidates.find((m) => m.focused);
+    if (!target && !leaf.view.canvas)
+      target = candidates.find((m) => m.view === leaf.view.editor?.cm);
     const selectionSet = leaf.view.canvas?.selection;
     if (!target && selectionSet?.size === 1) {
       const [node] = selectionSet;
       const matches = candidates.filter(
-        (m) => node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom)
+        (m) => node?.nodeEl?.contains(m.canvasFrame ?? m.view.dom) && m.view.dom.isConnected !== false
       );
       if (matches.length === 1) target = matches[0];
     }

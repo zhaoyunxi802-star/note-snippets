@@ -79,6 +79,20 @@ class SnippetMenu extends SearchNavigation {
       view.contentDOM.addEventListener(
         "compositionstart",
         () => {
+          this.pageComposition =
+            this.from !== null &&
+            this.pageSize &&
+            this.rows.length > this.pageSize &&
+            (this.plugin.settings.pageNext || this.plugin.settings.pagePrev) &&
+            this.view.state.selection.main.empty
+              ? {
+                  start: this.from,
+                  head: this.head,
+                  query: this.query(),
+                  selected: this.selected,
+                  popup: this.popup,
+                }
+              : null;
           this.compositionActive = true;
           this.first = null;
           this.committed = null;
@@ -89,6 +103,33 @@ class SnippetMenu extends SearchNavigation {
         "compositionend",
         (event) => {
           this.compositionActive = false;
+          const before = this.pageComposition;
+          this.pageComposition = null;
+          if (before && event.data?.length === 1) {
+            const dir = this.pageDirection({ key: event.data });
+            // Canvas applies the committed text after compositionend microtasks.
+            if (dir)
+              this.win.setTimeout(() => {
+                if (
+                  this.popup !== before.popup ||
+                  !this.focused ||
+                  this.from !== before.start ||
+                  this.head !== before.head + 1 ||
+                  this.query() !== before.query + event.data ||
+                  this.view.state.readOnly ||
+                  this.compositionActive
+                )
+                  return;
+                this.replace(before.head, this.head, "");
+                this.refresh();
+                if (
+                  this.selected !== before.selected &&
+                  this.rows.length > before.selected
+                )
+                  this.select(before.selected);
+                this.flipPage(dir);
+              });
+          }
           if (!event.data) this.committed = null;
           queueMicrotask(() => this.afterTyping());
           if (this.from !== null) this.schedule();
@@ -386,7 +427,95 @@ class SnippetMenu extends SearchNavigation {
     this.draw();
     this.position();
   }
+  get pageSize() {
+    const s = this.plugin.settings;
+    return s.paging && !this.plugin.modal && this.profile?.sort !== "fixed"
+      ? s.visibleRows || 6
+      : 0;
+  }
+  get pageStart() {
+    return this.pageSize
+      ? Math.floor(this.selected / this.pageSize) * this.pageSize
+      : 0;
+  }
+  pageDirection(e) {
+    if (
+      !this.pageSize ||
+      this.rows.length <= this.pageSize ||
+      e.ctrlKey ||
+      e.altKey ||
+      e.metaKey
+    )
+      return 0;
+    if (e.key === "PageUp") return -1;
+    if (e.key === "PageDown") return 1;
+    const s = this.plugin.settings;
+    if (!s.pagePrev && !s.pageNext) return 0;
+    let k = e.key;
+    // Windows IMEs may deliver Process instead of the punctuation key.
+    if (e.keyCode === 229 || k === "Process" || k === "Unidentified") {
+      const pair = {
+        BracketLeft: "[{",
+        BracketRight: "]}",
+        Semicolon: ";:",
+        Comma: ",<",
+        Period: ".>",
+        Minus: "-_",
+        Equal: "=+",
+        Backquote: "`~",
+        Quote: "'\"",
+      }[e.code];
+      k = this.dual && pair ? pair[Number(!!e.shiftKey)] : this.selectionKey(e);
+    }
+    if (!k || k.length !== 1) return 0;
+    const key = fold(k, this.dual);
+    return key === fold(s.pagePrev || "", this.dual)
+      ? -1
+      : key === fold(s.pageNext || "", this.dual)
+        ? 1
+        : 0;
+  }
+  flipPage(direction) {
+    const target = this.pageStart + direction * this.pageSize;
+    if (target >= 0 && target < this.rows.length) this.select(target);
+  }
+  drawPages() {
+    const size = this.pageSize;
+    if (!size || this.rows.length <= size) return;
+    const doc = this.popup.ownerDocument,
+      footer = doc.createElement("div"),
+      s = this.plugin.settings;
+    footer.className = "ns-pages";
+    const add = (dir, key, title) => {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.tabIndex = -1;
+      b.textContent = dir < 0 ? "‹ " + key : key + " ›";
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      b.disabled =
+        dir < 0
+          ? this.pageStart === 0
+          : this.pageStart + size >= this.rows.length;
+      b.onclick = (e) => {
+        e.stopPropagation();
+        this.flipPage(dir);
+      };
+      footer.append(b);
+    };
+    add(-1, s.pagePrev || "PgUp", t("上一页", "Previous page"));
+    docLabel(
+      footer,
+      this.pageStart / size + 1 + " / " + Math.ceil(this.rows.length / size),
+    );
+    add(1, s.pageNext || "PgDn", t("下一页", "Next page"));
+    this.popup.append(footer);
+  }
   directKey(row, i) {
+    if (this.pageSize) {
+      if (i < this.pageStart || i >= this.pageStart + this.pageSize) return "";
+      i -= this.pageStart;
+    }
     if (!this.pick || row.type !== "entry") return "";
     return this.keys.direct[row.slot ?? i] || "";
   }
@@ -476,6 +605,7 @@ class SnippetMenu extends SearchNavigation {
     previous?.setAttribute("aria-selected", "false");
     this.selected = (i + this.rows.length) % this.rows.length;
     if (
+      (this.pageSize && this.pageStart !== this.firstRendered) ||
       this.selected < this.firstRendered ||
       this.selected >= this.rendered + 35
     ) {
@@ -596,6 +726,7 @@ class SnippetMenu extends SearchNavigation {
     this.refresh();
   }
   close(restore = true) {
+    this.pageComposition = null;
     this.releasePickFocus(restore);
     this.committed = null;
     this.releasePreviews();
@@ -749,6 +880,7 @@ class SnippetMenu extends SearchNavigation {
       });
       this.popup.addEventListener("scroll", () => {
         const pop = this.popup;
+        if (this.pageSize) return;
         if (
           pop &&
           !this.sourceInput &&
@@ -780,7 +912,8 @@ class SnippetMenu extends SearchNavigation {
           const index = Number(row.dataset.index);
           const action = e.target.closest("button[data-action]")?.dataset
             .action;
-          if (action) {
+          const more = e.target.closest(".ns-more");
+          if (action || more) {
             if (this.selected !== index) {
               this.resetDelete();
               this.items.children[
@@ -793,7 +926,24 @@ class SnippetMenu extends SearchNavigation {
               row.classList.add("is-selected");
               row.setAttribute("aria-selected", "true");
             }
+            if (more) {
+              if (this.deleteAction?.row === this.rows[index])
+                this.resetDelete();
+              else
+                this.selectAction(
+                  this.rows[index],
+                  row.querySelector("button[data-action]"),
+                );
+              return;
+            }
             void this.runAction(this.rows[index], action);
+            return;
+          }
+          if (
+            e.target.closest(".ns-action-layer") ||
+            this.deleteAction?.row === this.rows[index]
+          ) {
+            this.resetDelete();
             return;
           }
           this.resetDelete();
@@ -847,6 +997,7 @@ class SnippetMenu extends SearchNavigation {
       bar.append(b);
     }
     this.navBar();
+    this.drawPages();
     this.popup.scrollTop = 0;
     this.firstRendered = 0;
     this.rendered = 0;
@@ -895,8 +1046,13 @@ class SnippetMenu extends SearchNavigation {
         },
         { root: this.popup, rootMargin: "80px" },
       );
-    this.firstRendered = Math.max(0, this.selected - 34);
-    this.appendRows(this.firstRendered, this.firstRendered + 35);
+    this.firstRendered = this.pageSize
+      ? this.pageStart
+      : Math.max(0, this.selected - 34);
+    this.appendRows(
+      this.firstRendered,
+      this.firstRendered + (this.pageSize || 35),
+    );
     this.reveal(this.popup.querySelector(".is-selected"));
   }
   reveal(item) {
@@ -907,7 +1063,8 @@ class SnippetMenu extends SearchNavigation {
       box.top + (this.popup.querySelector(".ns-bar")?.offsetHeight || 0) + 4;
     const bottom =
       box.bottom -
-      (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0);
+      (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0) -
+      (this.popup.querySelector(".ns-pages")?.offsetHeight || 0);
     if (rect.top < top) this.popup.scrollTop += rect.top - top;
     else if (rect.bottom > bottom - 4)
       this.popup.scrollTop += Math.min(
@@ -1099,6 +1256,22 @@ class SnippetMenu extends SearchNavigation {
         this.profile.sort !== "fixed"
       )
         actions.push("bind");
+      let layer = item;
+      if (actions.length && !this.items.classList.contains("ns-grid")) {
+        item.classList.add("ns-has-actions");
+        const more = item.ownerDocument.createElement("button");
+        more.type = "button";
+        more.tabIndex = -1;
+        more.className = "ns-more";
+        more.textContent = "⋯";
+        more.title = t("更多操作（→）", "More actions (→)");
+        more.setAttribute("aria-label", more.title);
+        more.setAttribute("aria-expanded", "false");
+        layer = item.ownerDocument.createElement("div");
+        layer.className = "ns-action-layer";
+        layer.hidden = true;
+        item.append(layer, more);
+      }
       for (const action of actions) {
         const button = item.ownerDocument.createElement("button");
         button.type = "button";
@@ -1116,7 +1289,7 @@ class SnippetMenu extends SearchNavigation {
               : "") +
           " · " +
           row.source.path;
-        item.append(button);
+        layer.append(button);
       }
     });
     if (prepend) {
@@ -1132,11 +1305,24 @@ class SnippetMenu extends SearchNavigation {
     if (action === "promote") return t("转通用", "Promote");
     return action === "delete" ? t("删除", "Delete") : t("编辑", "Edit");
   }
+  setActionLayer(button, open) {
+    const layer = button.closest(".ns-action-layer");
+    if (!layer) return;
+    layer.hidden = !open;
+    const more = layer.nextElementSibling;
+    more.setAttribute("aria-expanded", String(open));
+    more.textContent = open ? "×" : "⋯";
+    more.title = open
+      ? t("返回素材（Esc）", "Back to snippet (Esc)")
+      : t("更多操作（→）", "More actions (→)");
+    more.setAttribute("aria-label", more.title);
+  }
   selectAction(row, button) {
     this.resetDelete();
     if (!button) return;
     const action = button.dataset.action;
     this.deleteAction = { row, button, action };
+    this.setActionLayer(button, true);
     button.classList.add("is-armed");
     button.textContent =
       (action === "delete"
@@ -1146,6 +1332,7 @@ class SnippetMenu extends SearchNavigation {
   resetDelete() {
     if (!this.deleteAction) return;
     const { button, action } = this.deleteAction;
+    this.setActionLayer(button, false);
     button.classList.remove("is-armed");
     button.setAttribute("aria-label", this.actionLabel(action));
     button.textContent = this.actionLabel(action);
@@ -1309,8 +1496,46 @@ class SnippetMenu extends SearchNavigation {
     return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument)
       .body;
   }
+  fitRows() {
+    const pop = this.popup,
+      items = this.items,
+      limit = this.plugin.settings.visibleRows ?? 6;
+    if (
+      !limit ||
+      this.sourceInput ||
+      !items?.isConnected ||
+      items.childElementCount <= limit
+    ) {
+      pop.style.removeProperty("--ns-row-height-limit");
+      return;
+    }
+    // Measure actual rows, including wrapped text and multiple grid columns.
+    const children = items.children,
+      first = children[0].getBoundingClientRect();
+    let count = 1,
+      top = first.top,
+      bottom = first.bottom;
+    for (let i = 1; i < children.length; i++) {
+      const rect = children[i].getBoundingClientRect();
+      if (rect.top > top + 1) {
+        if (++count > limit) break;
+        top = rect.top;
+      }
+      bottom = Math.max(bottom, rect.bottom);
+    }
+    const chrome =
+      pop.scrollHeight -
+      items.offsetHeight +
+      pop.offsetHeight -
+      pop.clientHeight;
+    pop.style.setProperty(
+      "--ns-row-height-limit",
+      Math.ceil(chrome + bottom - first.top) + "px",
+    );
+  }
   position() {
     if (!this.popup) return;
+    this.fitRows();
     const pop = this.popup;
     const caret = this.view.coordsAtPos(this.head);
     const anchor =
@@ -1499,7 +1724,9 @@ class SnippetMenu extends SearchNavigation {
   }
   activationBinding(event) {
     if (
-      (!this.canvasFrame && this.from === null) ||
+      (this.from === null &&
+        !this.canvasFrame &&
+        !this.view.dom.closest(".canvas-node")) ||
       !this.plugin.manifest ||
       !this.view.state.selection.main.empty
     )
@@ -1543,6 +1770,14 @@ class SnippetMenu extends SearchNavigation {
       e.stopImmediatePropagation();
     };
     if (e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified") {
+      if (this.from !== null && this.focused) {
+        const dir = this.pageDirection(e);
+        if (dir) {
+          eat();
+          if (!e.repeat) this.flipPage(dir);
+          return;
+        }
+      }
       const key = this.selectionKey(e);
       if (!key || !this.focused) return;
       this.refresh();
@@ -1617,6 +1852,12 @@ class SnippetMenu extends SearchNavigation {
       this.refresh();
       if (this.from !== null && !modified) {
         const row = this.rows[this.selected];
+        const dir = this.pageDirection(e);
+        if (dir) {
+          eat();
+          if (!e.repeat) this.flipPage(dir);
+          return;
+        }
         if (
           !e.shiftKey &&
           !this.deleteAction &&
@@ -1756,6 +1997,14 @@ class SnippetMenu extends SearchNavigation {
           return;
         }
       }
+      // Let CodeMirror handle paste. The resulting transaction updates
+      // the active query, or closes it for multiline content.
+      if (
+        !e.altKey &&
+        (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") ||
+          (e.shiftKey && e.key === "Insert"))
+      )
+        return;
       if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
         this.close();
     }

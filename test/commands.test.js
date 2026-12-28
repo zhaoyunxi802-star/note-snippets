@@ -85,6 +85,11 @@ test("Palette keeps search routes visible and targets only the selected editable
     commands[id].checkCallback(false);
     assert.equal(hits.pop(), key);
   }
+  leaf.view.editor = { cm: card.view };
+  card.view.dom.isConnected = false;
+  search(false);
+  assert.equal(hits.length, 0);
+  card.view.dom.isConnected = true;
   sel.add({});
   search(false);
   assert.equal(hits.length, 0);

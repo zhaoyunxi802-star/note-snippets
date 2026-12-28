@@ -75,7 +75,94 @@ function shortcutButton(plugin, setting, id) {
     });
   });
 }
+// Only generated profile IDs qualify. Disabled profiles and built-ins still own their keys.
+function unusedBindings(plugin) {
+  const manager = plugin.app.hotkeyManager;
+  const keys = manager?.customKeys;
+  if (!keys || typeof keys !== "object") return [];
+  const prefix = plugin.manifest.id + ":profile-";
+  const known = new Set(plugin.settings.profiles.map((p) => p.id));
+  return Object.entries(keys)
+    .filter(([id, list]) => {
+      const key = id.slice(prefix.length);
+      return (
+        id.startsWith(prefix) &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key) &&
+        !known.has(key) &&
+        !plugin.app.commands?.commands?.[id] &&
+        Array.isArray(list) &&
+        list.length &&
+        list.every((b) => b && Array.isArray(b.modifiers))
+      );
+    })
+    .map(([id, list]) => ({ id, snapshot: JSON.stringify(list), list }));
+}
+async function clearUnused(plugin, item) {
+  const h = plugin.app.hotkeyManager;
+  if (
+    !unusedBindings(plugin).some(
+      (x) => x.id === item.id && x.snapshot === item.snapshot,
+    ) ||
+    !["removeHotkeys", "setHotkeys", "save"].every(
+      (k) => typeof h[k] === "function",
+    )
+  )
+    return false;
+  const old = JSON.parse(item.snapshot);
+  try {
+    h.removeHotkeys(item.id);
+    await h.save();
+    return !h.customKeys[item.id]?.length;
+  } catch (error) {
+    if (!h.customKeys[item.id]?.length) h.setHotkeys(item.id, old);
+    throw error;
+  }
+}
+function showUnused(tab, el) {
+  const { Setting, Platform, Notice } = require("obsidian"),
+    { t } = require("./language");
+  const plugin = tab.plugin;
+  for (const item of unusedBindings(plugin)) {
+    let confirm = false;
+    const captions = item.list.map((k) =>
+      label(k, Platform?.isMacOS || Platform?.isIosApp),
+    );
+    new Setting(el)
+      .setName(t("失效快捷键 · ", "Unused hotkey · ") + captions.join(" / "))
+      .setDesc(
+        t(
+          "对应的自定义方案已不存在。仅清除此方案的绑定。",
+          "This profile no longer exists. Clear only its bindings.",
+        ),
+      )
+      .addButton((b) =>
+        b.setButtonText(t("清理", "Clear")).onClick(async () => {
+          if (!confirm) {
+            confirm = true;
+            b.setWarning().setButtonText(t("确认清理", "Confirm removal"));
+            return;
+          }
+          b.setDisabled(true);
+          try {
+            if (!(await clearUnused(plugin, item)))
+              new Notice(
+                t(
+                  "配置已变化或当前版本不支持清理。",
+                  "Settings changed or removal is unavailable.",
+                ),
+              );
+          } catch {
+            new Notice(t("快捷键保存失败", "Could not save hotkeys"));
+          }
+          tab.display();
+        }),
+      );
+  }
+}
 module.exports = {
+  unusedBindings,
+  clearUnused,
+  showUnused,
   shortcutButton,
   readBindings,
   label,

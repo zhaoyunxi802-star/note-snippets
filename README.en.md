@@ -4,6 +4,8 @@
 
 Halfway through a proof, you know you need a matrix but have to stop and type its LaTeX scaffolding. Writing a review, you remember last week’s comparison table but forget which note contains it. **Type a few familiar characters at the cursor to preview and insert the material you use again and again.**
 
+![Type //set, preview the symbol and press Enter to insert LaTeX](assets/quick-start.gif)
+
 | What you remember | How to use it |
 | --- | --- |
 | Part of a formula | Type `//set` to find a saved `\setminus`. Preview the symbol and insert the LaTeX source. |
@@ -63,6 +65,8 @@ Batch tags edits only the tags property. Inline tags stay in place. Undo the lat
 Under Overview → Backup and transfer, export preferences or a full backup with local snippets, usage and lesson progress. Imports keep existing local data unless explicitly selected. Backups before upgrades and imports are in the plugin’s backups folder. Source files and Obsidian hotkeys are separate.
 
 ## Choose how each command opens
+
+Under **Controls → Visible suggestion rows**, choose Auto or 1–20 rows (default 6). Choose Scroll (default) or Pages. Use the page buttons, PageUp / PageDown or optional single-character shortcuts. When multiple pages exist, these shortcuts take priority over typing. Auto uses six items per page. Direct selection numbers restart on each page. Fixed slots keep their layout. Press Right or click ⋯ to show actions over a snippet. Left steps back and Esc closes the actions. Review and clear unused hotkeys for deleted profiles in Controls.
 
 Under **Controls**, clear either the search or group trigger independently. For example, leave search blank and keep `;;;` for browsing. Typing `;;` no longer opens search. Use **Search snippets** from the command palette or assign it a hotkey. Turning off character triggers pauses all typed shortcuts and keeps your saved triggers.
 
