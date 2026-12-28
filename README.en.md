@@ -66,6 +66,8 @@ Under Overview → Backup and transfer, export preferences or a full backup with
 
 ## Choose how each command opens
 
+Under **Controls → Visible suggestion rows**, choose Auto or 1–20 rows (default 6). Choose Scroll (default) or Pages. Use the page buttons, PageUp / PageDown or optional single-character shortcuts. When multiple pages exist, these shortcuts take priority over typing. Auto uses six items per page. Direct selection numbers restart on each page. Fixed slots keep their layout. Press Right or click ⋯ to show actions over a snippet. Left steps back and Esc closes the actions. Review and clear unused hotkeys for deleted profiles in Controls.
+
 Under **Controls**, clear either the search or group trigger independently. For example, leave search blank and keep `;;;` for browsing. Typing `;;` no longer opens search. Use **Search snippets** from the command palette or assign it a hotkey. Turning off character triggers pauses all typed shortcuts and keeps your saved triggers.
 
 Click the shortcut beside a trigger to edit it in Obsidian Settings → Hotkeys. Search for Note Snippets there for all commands. Path and global searches have no default hotkey. Changing the main trigger to `--` updates stock routes to `---`, `--.` and `--@`. Blank and customized routes stay fixed.

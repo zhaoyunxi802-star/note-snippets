@@ -3,9 +3,9 @@
   z-index: var(--layer-popover, 300);
   box-sizing: border-box;
   width: max-content;
-  min-width: min(24rem, calc(100vw - 12px));
-  max-width: min(64rem, calc(100vw - 12px));
-  max-height: min(72vh, var(--snippet-room, 72vh));
+  min-width: min(18rem, calc(100vw - 12px));
+  max-width: min(38rem, calc(100vw - 12px));
+  max-height: min(72vh, var(--snippet-room, 72vh), var(--ns-row-height-limit, 72vh));
   overflow: auto;
   overscroll-behavior: contain;
   padding: 4px;
@@ -107,10 +107,6 @@
 .ns-profile .setting-item-control :is(input,select) {max-width:min(44vw,19em)}
 .ns-profile .ns-slots .setting-item-description {overflow-wrap:anywhere}
 .ns-confirm .setting-item-description {color:var(--text-error)}
-@media (max-width:520px) {
-  .note-snippets-menu .ns-items>.suggestion-item:has(.note-snippets-delete){flex-wrap:wrap}
-  .note-snippets-menu .ns-items .note-snippet-preview {flex-basis:65%}
-}
 
 
 
@@ -452,7 +448,7 @@
 /* The source picker stays aligned to the start of the query. */
 .note-snippets-menu.ns-route {
   width: min(38rem, calc(100vw - 12px));
-  max-height: min(26rem, 60vh, var(--snippet-room, 60vh));
+  max-height: min(60vh, var(--snippet-room, 60vh), var(--ns-row-height-limit, 26rem));
   scrollbar-gutter: stable;
 }
 .note-snippets-menu.ns-route .ns-items { min-width: 0; }
@@ -505,7 +501,7 @@
 .note-snippets-menu.ns-route .ns-check-location { order: 1; }
 @media (hover: hover) {
   .note-snippets-menu.ns-route .ns-location:not(:hover,.is-selected) :is(.ns-search-dir,.ns-check-location:not(.is-marked)) { visibility: hidden; }
-  .note-snippets-menu.ns-route .suggestion-item:not(:hover,:focus-within) .note-snippets-delete:not(.is-armed) { opacity: 0; }
+
 }
 .note-snippets-menu.ns-route .ns-items .suggestion-item.is-selected {
   background: var(--background-modifier-hover);
@@ -515,3 +511,31 @@
 .note-snippets-menu.ns-route .note-snippet-preview { min-width: 0; max-height: min(12rem,30vh); overflow: auto; }
 .note-snippets-menu.ns-route .ns-bar .ns-mode-label { color: var(--text-accent); font-weight: 600; }
 .note-snippets-menu.ns-path-mode .ns-bar .ns-mode-label { color: var(--text-normal); background: var(--background-secondary); }
+
+/* Action buttons overlay the preview. Only the disclosure takes layout space. */
+.note-snippets-menu .ns-items .ns-has-actions {position:relative; min-height:2.35em; padding-inline-end:2.2em}
+.note-snippets-menu .ns-has-actions button.ns-more {
+  position:absolute;inset-inline-end:.24em;top:50%;transform:translateY(-50%);
+  width:1.65em;height:1.65em;padding:0;border:0;box-shadow:none;
+  background:transparent;color:var(--text-muted);font-size:1em;
+}
+.note-snippets-menu .ns-more:is(:hover,[aria-expanded="true"]) {background:var(--background-modifier-hover);color:var(--text-normal)}
+.note-snippets-menu .ns-action-layer[hidden] {display:none}
+.note-snippets-menu .ns-action-layer:not([hidden]) {
+  position:absolute;z-index:1;inset-inline-end:2.1em;top:50%;transform:translateY(-50%);
+  display:flex;align-items:center;gap:.18em;padding:.14em .2em;
+  max-width:calc(100% - 2.45em);overflow-x:auto;
+  background:var(--background-primary);border:1px solid var(--background-modifier-border);
+  border-radius:var(--radius-m,8px);box-shadow:var(--shadow-s);
+}
+.note-snippets-menu .ns-has-actions .ns-action-layer button.note-snippets-delete {opacity:1;margin:0;}
+.note-snippets-menu .ns-action-layer .note-snippets-delete.is-armed:not([data-action="delete"]) {color:var(--text-on-accent);background:var(--interactive-accent)}
+.note-snippets-menu .ns-has-actions:has(.ns-more[aria-expanded="true"]) > .note-snippet-preview {opacity:.45}
+.note-snippets-menu .ns-items:not(.ns-grid) .note-snippet-preview {scrollbar-gutter:auto;scrollbar-width:thin}
+.note-snippets-menu:not(.ns-route) .ns-items:not(.ns-grid) .note-snippet-preview {overflow-y:hidden}
+.note-snippets-menu .ns-has-actions:has(.ns-more[aria-expanded="true"]) mjx-container[display] {text-align:start}
+
+.note-snippets-menu .ns-pages { display:flex; align-items:center; justify-content:space-between; padding:.25em .45em; border-top:1px solid var(--background-modifier-border); font-size:var(--font-ui-smaller); color:var(--text-muted); background:var(--background-primary); font-variant-numeric:tabular-nums}
+.note-snippets-menu .ns-pages button { background:transparent; box-shadow:none; color:var(--text-muted); height:1.9em; padding:0 .5em; font-size:inherit }
+.note-snippets-menu .ns-pages button:enabled:hover {background:var(--background-modifier-hover);color:var(--text-accent)}
+.note-snippets-menu .ns-pages button:disabled {opacity:.35}

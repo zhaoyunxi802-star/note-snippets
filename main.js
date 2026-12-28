@@ -2533,6 +2533,10 @@ var require_config = __commonJS({
       localTrigger: "",
       aliasSeparator: "|",
       confirmKey: "both",
+      visibleRows: 6,
+      paging: false,
+      pagePrev: "",
+      pageNext: "",
       characterTriggers: true,
       dualTriggers: false,
       deleteTagged: false,
@@ -2565,7 +2569,7 @@ var require_config = __commonJS({
       ].filter(Boolean);
       if (typeof s.trigger !== "string" || typeof s.browseTrigger !== "string" || list.some((v) => typeof v !== "string" || /\s/.test(v)))
         throw Error("\u89E6\u53D1\u7B26\u4E0D\u80FD\u5305\u542B\u7A7A\u767D / No whitespace in triggers");
-      const pair = collision(list, s.dualTriggers);
+      const pair = collision(list, s.dualTriggers) || collision([s.pagePrev, s.pageNext], s.dualTriggers);
       if (pair) throw Error("\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger conflict \xB7 " + pair.join(" = "));
       if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
         throw Error("\u522B\u540D\u5206\u9694\u7B26\u65E0\u6548 / Invalid separator");
@@ -2629,6 +2633,14 @@ var require_config = __commonJS({
       );
       assert(!s.source || validPath(s.source) && /\.md$/i.test(s.source));
       assert(!s.sourceTag || /^#[\p{L}\p{N}\p{M}_/-]+$/u.test(s.sourceTag));
+      assert(
+        Number.isInteger(s.visibleRows) && s.visibleRows >= 0 && s.visibleRows <= 20
+      );
+      assert(
+        typeof s.paging === "boolean" && [s.pagePrev, s.pageNext].every(
+          (k) => typeof k === "string" && (k === "" || /^\S$/u.test(k))
+        ) && (!s.pagePrev || s.pagePrev !== s.pageNext)
+      );
       assert(["both", "space", "enter"].includes(s.confirmKey));
       for (const k of [
         "advanced",
@@ -3060,6 +3072,13 @@ var require_menu = __commonJS({
           view.contentDOM.addEventListener(
             "compositionstart",
             () => {
+              this.pageComposition = this.from !== null && this.pageSize && this.rows.length > this.pageSize && (this.plugin.settings.pageNext || this.plugin.settings.pagePrev) && this.view.state.selection.main.empty ? {
+                start: this.from,
+                head: this.head,
+                query: this.query(),
+                selected: this.selected,
+                popup: this.popup
+              } : null;
               this.compositionActive = true;
               this.first = null;
               this.committed = null;
@@ -3070,6 +3089,21 @@ var require_menu = __commonJS({
             "compositionend",
             (event) => {
               this.compositionActive = false;
+              const before = this.pageComposition;
+              this.pageComposition = null;
+              if (before && event.data?.length === 1) {
+                const dir = this.pageDirection({ key: event.data });
+                if (dir)
+                  this.win.setTimeout(() => {
+                    if (this.popup !== before.popup || !this.focused || this.from !== before.start || this.head !== before.head + 1 || this.query() !== before.query + event.data || this.view.state.readOnly || this.compositionActive)
+                      return;
+                    this.replace(before.head, this.head, "");
+                    this.refresh();
+                    if (this.selected !== before.selected && this.rows.length > before.selected)
+                      this.select(before.selected);
+                    this.flipPage(dir);
+                  });
+              }
               if (!event.data) this.committed = null;
               queueMicrotask(() => this.afterTyping());
               if (this.from !== null) this.schedule();
@@ -3289,7 +3323,75 @@ var require_menu = __commonJS({
         this.draw();
         this.position();
       }
+      get pageSize() {
+        const s = this.plugin.settings;
+        return s.paging && !this.plugin.modal && this.profile?.sort !== "fixed" ? s.visibleRows || 6 : 0;
+      }
+      get pageStart() {
+        return this.pageSize ? Math.floor(this.selected / this.pageSize) * this.pageSize : 0;
+      }
+      pageDirection(e) {
+        if (!this.pageSize || this.rows.length <= this.pageSize || e.ctrlKey || e.altKey || e.metaKey)
+          return 0;
+        if (e.key === "PageUp") return -1;
+        if (e.key === "PageDown") return 1;
+        const s = this.plugin.settings;
+        if (!s.pagePrev && !s.pageNext) return 0;
+        let k = e.key;
+        if (e.keyCode === 229 || k === "Process" || k === "Unidentified") {
+          const pair = {
+            BracketLeft: "[{",
+            BracketRight: "]}",
+            Semicolon: ";:",
+            Comma: ",<",
+            Period: ".>",
+            Minus: "-_",
+            Equal: "=+",
+            Backquote: "`~",
+            Quote: `'"`
+          }[e.code];
+          k = this.dual && pair ? pair[Number(!!e.shiftKey)] : this.selectionKey(e);
+        }
+        if (!k || k.length !== 1) return 0;
+        const key = fold(k, this.dual);
+        return key === fold(s.pagePrev || "", this.dual) ? -1 : key === fold(s.pageNext || "", this.dual) ? 1 : 0;
+      }
+      flipPage(direction) {
+        const target = this.pageStart + direction * this.pageSize;
+        if (target >= 0 && target < this.rows.length) this.select(target);
+      }
+      drawPages() {
+        const size = this.pageSize;
+        if (!size || this.rows.length <= size) return;
+        const doc = this.popup.ownerDocument, footer = doc.createElement("div"), s = this.plugin.settings;
+        footer.className = "ns-pages";
+        const add = (dir, key, title) => {
+          const b = doc.createElement("button");
+          b.type = "button";
+          b.tabIndex = -1;
+          b.textContent = dir < 0 ? "\u2039 " + key : key + " \u203A";
+          b.title = title;
+          b.setAttribute("aria-label", title);
+          b.disabled = dir < 0 ? this.pageStart === 0 : this.pageStart + size >= this.rows.length;
+          b.onclick = (e) => {
+            e.stopPropagation();
+            this.flipPage(dir);
+          };
+          footer.append(b);
+        };
+        add(-1, s.pagePrev || "PgUp", t2("\u4E0A\u4E00\u9875", "Previous page"));
+        docLabel(
+          footer,
+          this.pageStart / size + 1 + " / " + Math.ceil(this.rows.length / size)
+        );
+        add(1, s.pageNext || "PgDn", t2("\u4E0B\u4E00\u9875", "Next page"));
+        this.popup.append(footer);
+      }
       directKey(row, i) {
+        if (this.pageSize) {
+          if (i < this.pageStart || i >= this.pageStart + this.pageSize) return "";
+          i -= this.pageStart;
+        }
         if (!this.pick || row.type !== "entry") return "";
         return this.keys.direct[row.slot ?? i] || "";
       }
@@ -3359,7 +3461,7 @@ var require_menu = __commonJS({
         previous?.classList.remove("is-selected");
         previous?.setAttribute("aria-selected", "false");
         this.selected = (i + this.rows.length) % this.rows.length;
-        if (this.selected < this.firstRendered || this.selected >= this.rendered + 35) {
+        if (this.pageSize && this.pageStart !== this.firstRendered || this.selected < this.firstRendered || this.selected >= this.rendered + 35) {
           this.draw();
           this.position();
           return;
@@ -3453,6 +3555,7 @@ var require_menu = __commonJS({
         this.refresh();
       }
       close(restore = true) {
+        this.pageComposition = null;
         this.releasePickFocus(restore);
         this.committed = null;
         this.releasePreviews();
@@ -3581,6 +3684,7 @@ var require_menu = __commonJS({
           });
           this.popup.addEventListener("scroll", () => {
             const pop = this.popup;
+            if (this.pageSize) return;
             if (pop && !this.sourceInput && this.firstRendered > 0 && pop.scrollTop < 8) {
               const height = pop.scrollHeight;
               this.appendRows(
@@ -3601,7 +3705,8 @@ var require_menu = __commonJS({
             if (row) {
               const index = Number(row.dataset.index);
               const action = e.target.closest("button[data-action]")?.dataset.action;
-              if (action) {
+              const more = e.target.closest(".ns-more");
+              if (action || more) {
                 if (this.selected !== index) {
                   this.resetDelete();
                   this.items.children[this.selected - this.firstRendered]?.classList.remove("is-selected");
@@ -3610,7 +3715,21 @@ var require_menu = __commonJS({
                   row.classList.add("is-selected");
                   row.setAttribute("aria-selected", "true");
                 }
+                if (more) {
+                  if (this.deleteAction?.row === this.rows[index])
+                    this.resetDelete();
+                  else
+                    this.selectAction(
+                      this.rows[index],
+                      row.querySelector("button[data-action]")
+                    );
+                  return;
+                }
                 void this.runAction(this.rows[index], action);
+                return;
+              }
+              if (e.target.closest(".ns-action-layer") || this.deleteAction?.row === this.rows[index]) {
+                this.resetDelete();
                 return;
               }
               this.resetDelete();
@@ -3652,6 +3771,7 @@ var require_menu = __commonJS({
           bar.append(b);
         }
         this.navBar();
+        this.drawPages();
         this.popup.scrollTop = 0;
         this.firstRendered = 0;
         this.rendered = 0;
@@ -3691,15 +3811,18 @@ var require_menu = __commonJS({
           },
           { root: this.popup, rootMargin: "80px" }
         );
-        this.firstRendered = Math.max(0, this.selected - 34);
-        this.appendRows(this.firstRendered, this.firstRendered + 35);
+        this.firstRendered = this.pageSize ? this.pageStart : Math.max(0, this.selected - 34);
+        this.appendRows(
+          this.firstRendered,
+          this.firstRendered + (this.pageSize || 35)
+        );
         this.reveal(this.popup.querySelector(".is-selected"));
       }
       reveal(item) {
         if (!item || !this.popup) return;
         const box = this.popup.getBoundingClientRect(), rect = item.getBoundingClientRect();
         const top = box.top + (this.popup.querySelector(".ns-bar")?.offsetHeight || 0) + 4;
-        const bottom = box.bottom - (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0);
+        const bottom = box.bottom - (this.popup.querySelector(".ns-route-help")?.offsetHeight || 0) - (this.popup.querySelector(".ns-pages")?.offsetHeight || 0);
         if (rect.top < top) this.popup.scrollTop += rect.top - top;
         else if (rect.bottom > bottom - 4)
           this.popup.scrollTop += Math.min(
@@ -3830,6 +3953,22 @@ var require_menu = __commonJS({
             actions.push("promote");
           if (enabled2(this.plugin.settings, "custom") && this.plugin.settings.showBind === true && !this.plugin.modal && row.type === "entry" && row.entry?.key && !row.entry.localId && !row.origins && this.profile.sort !== "fixed")
             actions.push("bind");
+          let layer = item;
+          if (actions.length && !this.items.classList.contains("ns-grid")) {
+            item.classList.add("ns-has-actions");
+            const more = item.ownerDocument.createElement("button");
+            more.type = "button";
+            more.tabIndex = -1;
+            more.className = "ns-more";
+            more.textContent = "\u22EF";
+            more.title = t2("\u66F4\u591A\u64CD\u4F5C\uFF08\u2192\uFF09", "More actions (\u2192)");
+            more.setAttribute("aria-label", more.title);
+            more.setAttribute("aria-expanded", "false");
+            layer = item.ownerDocument.createElement("div");
+            layer.className = "ns-action-layer";
+            layer.hidden = true;
+            item.append(layer, more);
+          }
           for (const action of actions) {
             const button = item.ownerDocument.createElement("button");
             button.type = "button";
@@ -3839,7 +3978,7 @@ var require_menu = __commonJS({
             button.setAttribute("aria-label", this.actionLabel(action));
             button.textContent = this.actionLabel(action);
             button.title = button.textContent + (action === "bind" ? " Ctrl+Shift+B" : action === "edit" ? " Ctrl+Shift+E" : "") + " \xB7 " + row.source.path;
-            item.append(button);
+            layer.append(button);
           }
         });
         if (prepend) {
@@ -3855,17 +3994,29 @@ var require_menu = __commonJS({
         if (action === "promote") return t2("\u8F6C\u901A\u7528", "Promote");
         return action === "delete" ? t2("\u5220\u9664", "Delete") : t2("\u7F16\u8F91", "Edit");
       }
+      setActionLayer(button, open) {
+        const layer = button.closest(".ns-action-layer");
+        if (!layer) return;
+        layer.hidden = !open;
+        const more = layer.nextElementSibling;
+        more.setAttribute("aria-expanded", String(open));
+        more.textContent = open ? "\xD7" : "\u22EF";
+        more.title = open ? t2("\u8FD4\u56DE\u7D20\u6750\uFF08Esc\uFF09", "Back to snippet (Esc)") : t2("\u66F4\u591A\u64CD\u4F5C\uFF08\u2192\uFF09", "More actions (\u2192)");
+        more.setAttribute("aria-label", more.title);
+      }
       selectAction(row, button) {
         this.resetDelete();
         if (!button) return;
         const action = button.dataset.action;
         this.deleteAction = { row, button, action };
+        this.setActionLayer(button, true);
         button.classList.add("is-armed");
         button.textContent = (action === "delete" ? t2("\u786E\u8BA4\u5220\u9664", "Confirm deletion") : this.actionLabel(action)) + " \u21B5";
       }
       resetDelete() {
         if (!this.deleteAction) return;
         const { button, action } = this.deleteAction;
+        this.setActionLayer(button, false);
         button.classList.remove("is-armed");
         button.setAttribute("aria-label", this.actionLabel(action));
         button.textContent = this.actionLabel(action);
@@ -3989,8 +4140,31 @@ var require_menu = __commonJS({
       get popupHost() {
         return (this.canvasFrame?.ownerDocument ?? this.view.dom.ownerDocument).body;
       }
+      fitRows() {
+        const pop = this.popup, items = this.items, limit = this.plugin.settings.visibleRows ?? 6;
+        if (!limit || this.sourceInput || !items?.isConnected || items.childElementCount <= limit) {
+          pop.style.removeProperty("--ns-row-height-limit");
+          return;
+        }
+        const children = items.children, first = children[0].getBoundingClientRect();
+        let count = 1, top = first.top, bottom = first.bottom;
+        for (let i = 1; i < children.length; i++) {
+          const rect = children[i].getBoundingClientRect();
+          if (rect.top > top + 1) {
+            if (++count > limit) break;
+            top = rect.top;
+          }
+          bottom = Math.max(bottom, rect.bottom);
+        }
+        const chrome = pop.scrollHeight - items.offsetHeight + pop.offsetHeight - pop.clientHeight;
+        pop.style.setProperty(
+          "--ns-row-height-limit",
+          Math.ceil(chrome + bottom - first.top) + "px"
+        );
+      }
       position() {
         if (!this.popup) return;
+        this.fitRows();
         const pop = this.popup;
         const caret = this.view.coordsAtPos(this.head);
         const anchor = this.profile?.id === "nsLocation" ? this.view.coordsAtPos(this.from) : null;
@@ -4166,6 +4340,14 @@ var require_menu = __commonJS({
           e.stopImmediatePropagation();
         };
         if (e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified") {
+          if (this.from !== null && this.focused) {
+            const dir = this.pageDirection(e);
+            if (dir) {
+              eat();
+              if (!e.repeat) this.flipPage(dir);
+              return;
+            }
+          }
           const key = this.selectionKey(e);
           if (!key || !this.focused) return;
           this.refresh();
@@ -4212,6 +4394,12 @@ var require_menu = __commonJS({
           this.refresh();
           if (this.from !== null && !modified) {
             const row = this.rows[this.selected];
+            const dir = this.pageDirection(e);
+            if (dir) {
+              eat();
+              if (!e.repeat) this.flipPage(dir);
+              return;
+            }
             if (!e.shiftKey && !this.deleteAction && e.key === "ArrowLeft" && this.hasParent) {
               eat();
               if (!e.repeat) this.goBack();
@@ -6484,7 +6672,7 @@ var require_settings = __commonJS({
     var exampleEn = require_Sample_snippets();
     var { profileSettings } = require_profile_ui();
     var { defaults, validTriggers } = require_config();
-    var { example } = require_triggers();
+    var { example, fold } = require_triggers();
     var manager = require_manager();
     var SourcePicker = class extends FuzzySuggestModal {
       constructor(app, choose) {
@@ -6745,6 +6933,68 @@ var require_settings = __commonJS({
         this.hints = el.createDiv({ cls: "ns-hints" });
         this.keyHints();
         showUnused(this, el);
+        new Setting(el).setName(t2("\u5019\u9009\u6D4F\u89C8\u65B9\u5F0F", "Browse results")).addDropdown(
+          (d) => d.addOption("scroll", t2("\u8FDE\u7EED\u6EDA\u52A8", "Scroll")).addOption("page", t2("\u5206\u9875", "Pages")).setValue(p.settings.paging ? "page" : "scroll").onChange(async (v) => {
+            await this.save("paging", v === "page");
+            this.display();
+          })
+        );
+        if (p.settings.paging) {
+          for (const [k, other, title, fallback] of [
+            [
+              "pagePrev",
+              "pageNext",
+              t2("\u4E0A\u4E00\u9875\u5B57\u7B26", "Previous page character"),
+              "PageUp"
+            ],
+            [
+              "pageNext",
+              "pagePrev",
+              t2("\u4E0B\u4E00\u9875\u5B57\u7B26", "Next page character"),
+              "PageDown"
+            ]
+          ]) {
+            new Setting(el).setName(title).setDesc(
+              t2(
+                "\u591A\u9875\u65F6\u4F18\u5148\u7528\u4E8E\u7FFB\u9875\u3002\u7559\u7A7A\u4ECD\u53EF\u6309 ",
+                "Reserved while multiple pages are available. Always available: "
+              ) + fallback
+            ).addText((b) => {
+              b.setValue(p.settings[k] || "").setPlaceholder(fallback);
+              b.inputEl.addEventListener("change", async () => {
+                const v = b.inputEl.value;
+                if (v && (!/^\S$/u.test(v) || fold(v, p.settings.dualTriggers) === fold(p.settings[other] || "", p.settings.dualTriggers) || v === "/" || v === p.settings.aliasSeparator || [
+                  p.settings.browseTrigger,
+                  p.settings.hereTrigger,
+                  p.settings.locationTrigger,
+                  p.settings.vaultTrigger
+                ].some((x) => x && x === p.settings.trigger + v))) {
+                  new Notice2(
+                    t2(
+                      "\u8BF7\u586B\u4E00\u4E2A\u4E0D\u4E0E\u53E6\u4E00\u7FFB\u9875\u952E\u6216\u641C\u7D22\u7B26\u53F7\u51B2\u7A81\u7684\u5B57\u7B26\u3002",
+                      "Use one character distinct from the other page key and search delimiters."
+                    )
+                  );
+                  b.setValue(p.settings[k]);
+                  return;
+                }
+                await this.save(k, v);
+              });
+            });
+          }
+        }
+        new Setting(el).setName(t2("\u5019\u9009\u7A97\u53E3\u663E\u793A\u884C\u6570", "Visible suggestion rows")).setDesc(
+          t2(
+            "\u9ED8\u8BA4 6 \u884C\u3002\u5206\u9875\u65F6\u300C\u81EA\u52A8\u300D\u6309\u6BCF\u9875 6 \u6761\u3002\u957F\u5185\u5BB9\u53EF\u5728\u9875\u5185\u6EDA\u52A8\u3002",
+            "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews."
+          )
+        ).addDropdown((d) => {
+          d.addOption("0", t2("\u81EA\u52A8", "Auto"));
+          for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
+          d.setValue(String(p.settings.visibleRows ?? 6)).onChange(
+            (v) => this.save("visibleRows", Number(v))
+          );
+        });
         new Setting(el).setName(t2("\u8F93\u5165\u5B57\u7B26\u65F6\u89E6\u53D1", "Open suggestions when typing triggers")).setDesc(
           t2(
             "\u5173\u95ED\u540E\u53EA\u4F7F\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E\u3002",

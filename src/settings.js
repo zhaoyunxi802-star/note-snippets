@@ -21,7 +21,7 @@ const exampleEn = require("../examples/Sample snippets.md");
 
 const { profileSettings } = require("./profile-ui");
 const { defaults, validTriggers } = require("./config");
-const { example } = require("./triggers");
+const { example, fold } = require("./triggers");
 const manager = require("./manager");
 class SourcePicker extends FuzzySuggestModal {
   constructor(app, choose) {
@@ -329,6 +329,88 @@ class SnippetSettings extends PluginSettingTab {
     this.hints = el.createDiv({ cls: "ns-hints" });
     this.keyHints();
     showUnused(this, el);
+    new Setting(el)
+      .setName(t("候选浏览方式", "Browse results"))
+      .addDropdown((d) =>
+        d
+          .addOption("scroll", t("连续滚动", "Scroll"))
+          .addOption("page", t("分页", "Pages"))
+          .setValue(p.settings.paging ? "page" : "scroll")
+          .onChange(async (v) => {
+            await this.save("paging", v === "page");
+            this.display();
+          }),
+      );
+    if (p.settings.paging) {
+      for (const [k, other, title, fallback] of [
+        [
+          "pagePrev",
+          "pageNext",
+          t("上一页字符", "Previous page character"),
+          "PageUp",
+        ],
+        [
+          "pageNext",
+          "pagePrev",
+          t("下一页字符", "Next page character"),
+          "PageDown",
+        ],
+      ]) {
+        new Setting(el)
+          .setName(title)
+          .setDesc(
+            t(
+              "多页时优先用于翻页。留空仍可按 ",
+              "Reserved while multiple pages are available. Always available: ",
+            ) + fallback,
+          )
+          .addText((b) => {
+            b.setValue(p.settings[k] || "").setPlaceholder(fallback);
+            b.inputEl.addEventListener("change", async () => {
+              const v = b.inputEl.value;
+              if (
+                v &&
+                (!/^\S$/u.test(v) ||
+                  fold(v, p.settings.dualTriggers) ===
+                    fold(p.settings[other] || "", p.settings.dualTriggers) ||
+                  v === "/" ||
+                  v === p.settings.aliasSeparator ||
+                  [
+                    p.settings.browseTrigger,
+                    p.settings.hereTrigger,
+                    p.settings.locationTrigger,
+                    p.settings.vaultTrigger,
+                  ].some((x) => x && x === p.settings.trigger + v))
+              ) {
+                new Notice(
+                  t(
+                    "请填一个不与另一翻页键或搜索符号冲突的字符。",
+                    "Use one character distinct from the other page key and search delimiters.",
+                  ),
+                );
+                b.setValue(p.settings[k]);
+                return;
+              }
+              await this.save(k, v);
+            });
+          });
+      }
+    }
+    new Setting(el)
+      .setName(t("候选窗口显示行数", "Visible suggestion rows"))
+      .setDesc(
+        t(
+          "默认 6 行。分页时「自动」按每页 6 条。长内容可在页内滚动。",
+          "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews.",
+        ),
+      )
+      .addDropdown((d) => {
+        d.addOption("0", t("自动", "Auto"));
+        for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
+        d.setValue(String(p.settings.visibleRows ?? 6)).onChange((v) =>
+          this.save("visibleRows", Number(v)),
+        );
+      });
     new Setting(el)
       .setName(t("输入字符时触发", "Open suggestions when typing triggers"))
       .setDesc(

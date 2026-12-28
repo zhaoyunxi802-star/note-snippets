@@ -683,6 +683,18 @@ function reset() {
   type("--");
   key("ArrowRight");
   assert.equal(menu.deleteAction.action, "edit");
+  const more = menu.items.querySelector(".ns-more"),
+    layer = menu.items.querySelector(".ns-action-layer");
+  assert.equal(layer.hidden, false);
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  key("ArrowLeft");
+  assert(layer.hidden);
+  more.click();
+  assert(!layer.hidden);
+  more.click();
+  assert(layer.hidden);
+  assert.equal(value(), "--");
+  key("ArrowRight");
   key("ArrowRight");
   assert.equal(menu.deleteAction.action, "delete");
   key("ArrowLeft");
@@ -691,6 +703,49 @@ function reset() {
   assert.equal(value(), "--");
   key("Escape");
   console.log("shortcuts and actions OK");
+  reset();
+  Object.assign(cfg, {
+    paging: true,
+    visibleRows: 1,
+    pageNext: "]",
+    pagePrev: "[",
+  });
+  type("--");
+  assert(menu.rows.length > 1);
+  assert.equal(menu.items.children.length, 1);
+  const dualBefore = cfg.dualTriggers;
+  cfg.dualTriggers = true;
+  assert(key("Process", { keyCode: 229, code: "BracketRight" }));
+  assert.equal(menu.firstRendered, 1);
+  assert(key("【"));
+  assert.equal(menu.firstRendered, 0);
+  cfg.dualTriggers = dualBefore;
+  assert(key("]"));
+  assert.equal(menu.firstRendered, 1);
+  assert.equal(value(), "--");
+  key("PageUp");
+  assert.equal(menu.firstRendered, 0);
+  key("PageDown");
+  assert.equal(menu.firstRendered, 1);
+  key("[");
+  assert.equal(menu.firstRendered, 0);
+  menu.popup.querySelector(".ns-pages button:last-child").click();
+  assert.equal(menu.firstRendered, 1);
+  key("ArrowUp");
+  assert.equal(menu.firstRendered, 0);
+  key("ArrowDown");
+  assert.equal(menu.firstRendered, 1);
+  key("Tab");
+  assert.equal(menu.directKey(menu.rows[1], 1), "1");
+  assert.equal(menu.directKey(menu.rows[0], 0), "");
+  key("Tab");
+  type("abs");
+  assert.equal(menu.firstRendered, 0);
+  assert.equal(value(), "--abs");
+  reset();
+  cfg.paging = false;
+  cfg.visibleRows = 6;
+  console.log("Paging, custom keys and local selection numbers OK");
   reset();
   menu.activate("p4");
   assert.equal(value(), "");
@@ -794,6 +849,29 @@ function reset() {
       new win.CompositionEvent(name, { data, bubbles: true }),
     );
   const tick = () => new Promise((r) => setTimeout(r, 30));
+  Object.assign(cfg, {
+    paging: true,
+    visibleRows: 1,
+    pageNext: "]",
+    pagePrev: "[",
+  });
+  menu.activate("trigger");
+  const prefix132 = value();
+  composition("compositionstart", "");
+  commit("】");
+  composition("compositionend", "】");
+  await tick();
+  assert.equal(value(), prefix132);
+  assert.equal(menu.firstRendered, 1);
+  composition("compositionstart", "");
+  commit("【");
+  composition("compositionend", "【");
+  await tick();
+  assert.equal(value(), prefix132);
+  assert.equal(menu.firstRendered, 0);
+  reset();
+  cfg.paging = false;
+  cfg.visibleRows = 6;
   composition("compositionstart", "");
   commit("；；");
   await Promise.resolve();

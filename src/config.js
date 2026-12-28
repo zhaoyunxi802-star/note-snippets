@@ -10,6 +10,10 @@ const defaults = {
   localTrigger: "",
   aliasSeparator: "|",
   confirmKey: "both",
+  visibleRows: 6,
+  paging: false,
+  pagePrev: "",
+  pageNext: "",
   characterTriggers: true,
   dualTriggers: false,
   deleteTagged: false,
@@ -54,7 +58,9 @@ function validTriggers(s, other) {
     list.some((v) => typeof v !== "string" || /\s/.test(v))
   )
     throw Error("触发符不能包含空白 / No whitespace in triggers");
-  const pair = collision(list, s.dualTriggers);
+  const pair =
+    collision(list, s.dualTriggers) ||
+    collision([s.pagePrev, s.pageNext], s.dualTriggers);
   if (pair) throw Error("触发符冲突 / Trigger conflict · " + pair.join(" = "));
   if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
     throw Error("别名分隔符无效 / Invalid separator");
@@ -133,6 +139,18 @@ function validate(s) {
   );
   assert(!s.source || (validPath(s.source) && /\.md$/i.test(s.source)));
   assert(!s.sourceTag || /^#[\p{L}\p{N}\p{M}_/-]+$/u.test(s.sourceTag));
+  assert(
+    Number.isInteger(s.visibleRows) &&
+      s.visibleRows >= 0 &&
+      s.visibleRows <= 20,
+  );
+  assert(
+    typeof s.paging === "boolean" &&
+      [s.pagePrev, s.pageNext].every(
+        (k) => typeof k === "string" && (k === "" || /^\S$/u.test(k)),
+      ) &&
+      (!s.pagePrev || s.pagePrev !== s.pageNext),
+  );
   assert(["both", "space", "enter"].includes(s.confirmKey));
   for (const k of [
     "advanced",

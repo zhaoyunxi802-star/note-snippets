@@ -148,3 +148,26 @@ test("Quick search reads only the default index and local captures", () => {
     "active",
   );
 });
+test("Paging defaults, bounds and settings roundtrip", () => {
+  const s = migrate({}, "1.3.2");
+  assert.equal(s.visibleRows, 6);
+  assert.equal(s.paging, false);
+  Object.assign(s, {
+    visibleRows: 3,
+    paging: true,
+    pagePrev: "[",
+    pageNext: "]",
+  });
+  const copy = decode(encode(s, false), migrate({}, "old"), "new", false);
+  assert.equal(copy.pageNext, "]");
+  assert.equal(copy.visibleRows, 3);
+  assert.equal(copy.paging, true);
+  for (const bad of [
+    { visibleRows: 21 },
+    { visibleRows: -1 },
+    { pageNext: "[" },
+    { pageNext: "  " },
+  ]) {
+    assert.throws(() => validate({ ...s, ...bad }));
+  }
+});
