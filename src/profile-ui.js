@@ -1,3 +1,5 @@
+const { mountScopes, writeScopes } = require("./scope-picker");
+const { keyGroups, keyCaption, keyMessage } = require("./conflicts");
 const { shortcutButton, describeShortcut } = require("./hotkeys");
 const { starts } = require("./triggers");
 const { Modal, Setting, Notice, FuzzySuggestModal } = require("obsidian");
@@ -7,7 +9,8 @@ const {
   keysFor,
   keyError,
   sourceIndex,
-  triggerConflict,
+  profileTargets,
+
   baseKeys,
 } = require("./profiles");
 const { t } = require("./language");
@@ -31,12 +34,12 @@ function choose(el, name, opts, val, fn) {
     d.setValue(val).onChange(fn);
   });
 }
-function edit(el, name, val, fn, hint = "") {
+function edit(el, name, val, fn, hint = "", trim = true) {
   return new Setting(el).setName(name).addText((b) =>
     b
       .setValue(String(val ?? ""))
       .setPlaceholder(hint)
-      .onChange((v) => fn(v.trim())),
+      .onChange((v) => fn(trim ? v.trim() : v)),
   );
 }
 function keyFields(el, keys) {
@@ -58,29 +61,67 @@ function keyFields(el, keys) {
   });
   const grid = el.createDiv({ cls: "ns-keyfields" });
   const warning = el.createDiv({ cls: "ns-error", attr: { role: "status" } });
+  const controls = new Map();
   const check = () => {
     const e = keyError(keys);
     warning.hidden = !e;
+    for (const input of controls.values())
+      input.removeAttribute("aria-invalid");
+    if (Object.values(keys).some((v) => v?.includes(" "))) {
+      warning.setText(
+        t(
+          "空格用于确认或输入空格，不能作为直选或选择按键。请在「候选确认键」调整。",
+          "Space is reserved for confirmation or typing. Change Accept suggestion instead.",
+        ),
+      );
+      return;
+    }
+    if (e === "duplicate") {
+      warning.empty();
+      for (const group of keyGroups(keys)) {
+        const row = warning.createDiv({ cls: "ns-key-clash" });
+        row.createEl("kbd", { text: group[0].key });
+        for (const hit of group) {
+          const input = controls.get(hit.field);
+          input.setAttribute("aria-invalid", "true");
+          const b = row.createEl("button", {
+            text: keyCaption(hit, t),
+            attr: { type: "button" },
+          });
+          b.onclick = () => {
+            input.focus();
+            if (hit.field === "direct")
+              input.setSelectionRange(hit.index, hit.index + 1);
+            else input.select();
+          };
+        }
+      }
+      return;
+    }
     warning.setText(
-      e === "duplicate"
+      e
         ? t(
-            "有按键重复，请检查直选键和其他操作。",
-            "Check for conflicts with direct keys.",
+            "每项用单个字符或 Tab，直选键最多 26 个。",
+            "Use one character or Tab, up to 26 direct keys.",
           )
-        : e
-          ? t(
-              "每项用单个字符或 Tab，直选键最多 26 个。",
-              "Use one character or Tab, up to 26 direct keys.",
-            )
-          : "",
+        : "",
     );
   };
   for (const [k, label] of Object.entries(labels)) {
-    const row = edit(grid, label, keys[k], (v) => {
-      keys[k] = v;
-      check();
-    });
-    row.settingEl.querySelector("input").setAttribute("aria-label", label);
+    const row = edit(
+      grid,
+      label,
+      keys[k],
+      (v) => {
+        keys[k] = v;
+        check();
+      },
+      "",
+      false,
+    );
+    const input = row.settingEl.querySelector("input");
+    controls.set(k, input);
+    input.setAttribute("aria-label", label);
     if (k === "direct") row.settingEl.addClass("ns-wide");
   }
   check();
@@ -90,10 +131,11 @@ function warnKeys(keys) {
   if (error)
     new Notice(
       error === "duplicate"
-        ? t(
-            "按键重复，请为不同操作分配不同按键",
-            "Each key may have only one action",
-          )
+        ? keyMessage(keys, t) ||
+            t(
+              "按键重复，请为不同操作分配不同按键",
+              "Each key may have only one action",
+            )
         : t(
             "每项用一个字符或 Tab，直选键最多 26 个",
             "Use one character or Tab and at most 26 direct keys",
@@ -133,6 +175,7 @@ class ProfileModal extends Modal {
     this.plugin = tab.plugin;
     this.global = global;
     this.p = JSON.parse(JSON.stringify(data));
+    this.scopeDrafts = new Map();
     this.advanced = false;
   }
   onOpen() {
@@ -158,7 +201,11 @@ class ProfileModal extends Modal {
       return;
     }
     this.summary = el.createDiv({ cls: "ns-flow" });
-    el.oninput = () => queueMicrotask(() => this.refreshSummary());
+    el.oninput = (event) => {
+      if (!event.target.closest(".ns-profile-scopes"))
+        queueMicrotask(() => this.refreshSummary());
+    };
+    this.refreshSlots = null;
     this.refreshSummary();
     if (!core) {
       edit(el, t("方案名称", "Name"), p.name, (v) => (p.name = v));
@@ -180,55 +227,29 @@ class ProfileModal extends Modal {
         {
           all: t("全部已启用来源", "All enabled sources"),
           default: t("默认素材笔记", "Default note"),
-          file: t("指定来源笔记", "Source note"),
-          group: t("指定分组", "Group"),
+          file: t("指定来源笔记", "Selected notes"),
+          group: t("指定分组", "Selected groups"),
           local: t("仅本篇", "This note only"),
         },
         p.source,
         (v) => {
+          this.scopeDrafts.set(
+            p.source,
+            profileTargets(p)
+              .filter((x) => x.file)
+              .map(({ file, group }) => ({ file, group })),
+          );
           p.source = v;
+          writeScopes(p, this.scopeDrafts.get(v) || []);
           p.slots = [];
           redraw();
         },
       );
-      if (["file", "group"].includes(p.source)) {
-        const files = [...this.plugin.sources.keys()].map((f) => f.path);
-        const options = Object.fromEntries(files.map((f) => [f, f]));
-        choose(
-          el,
-          t("来源笔记", "Note"),
-          {
-            "": t("请选择已启用的来源", "Choose an enabled source"),
-            ...options,
-          },
-          p.file || "",
-          (v) => {
-            p.file = v;
-            p.group = "";
-            p.slots = [];
-            redraw();
-          },
-        );
-        if (p.source === "group") {
-          const names = this.plugin.index.headings
-            .filter((e) => e.source.path === p.file)
-            .map((e) => e.path.join("/"));
-          choose(
-            el,
-            t("分组及其子分组", "Group and children"),
-            {
-              "": t("选择分组", "Select group"),
-              ...Object.fromEntries(names.map((n) => [n, n])),
-            },
-            p.group || "",
-            (v) => {
-              p.group = v;
-              p.slots = [];
-              redraw();
-            },
-          );
-        }
-      }
+      if (["file", "group"].includes(p.source))
+        mountScopes(el, this.plugin, p, () => {
+          this.refreshSummary();
+          this.refreshSlots?.();
+        });
     }
     const orders = sorts();
     if (core || p.source === "local") delete orders.fixed;
@@ -244,7 +265,7 @@ class ProfileModal extends Modal {
         search: t("直接输入搜索词", "Search"),
         pick: t("选择模式", "Selection mode"),
       },
-      p.mode,
+      p.mode || "search",
       (v) => (p.mode = v),
     );
     const adv = details(
@@ -268,100 +289,103 @@ class ProfileModal extends Modal {
       );
     if (p.keys) keyFields(adv, p.keys);
     if (p.sort === "fixed") {
-      const list = sourceIndex(this.plugin.index, [], p, s).entries;
-      const specs = keysFor(s, p).direct;
-      p.slots ??= [];
       const block = el.createDiv({ cls: "ns-slots" });
       el.insertBefore(block, adv);
-      if (!list.length) {
-        block.createEl("p", {
+      this.refreshSlots = () => {
+        block.empty();
+        const list = sourceIndex(this.plugin.index, [], p, s).entries;
+        const specs = keysFor(s, p).direct;
+        p.slots ??= [];
+        if (!list.length) {
+          block.createEl("p", {
+            text: t(
+              p.source === "group"
+                ? "先选择上方的来源与分组。需要至少一条可绑定素材。"
+                : "当前来源没有可绑定的素材。请更换来源或先收录素材。",
+              "Choose a source with at least one snippet. For a group, select both note and group.",
+            ),
+          });
+
+          return;
+        }
+        const top = section(block, t("绑定素材", "Bind snippets"));
+        button(
+          top,
+          t(
+            p.source === "group" ? "按分组顺序填空位" : "按笔记顺序填空位",
+            "Fill empty slots",
+          ),
+          () => {
+            const used = new Set(p.slots.filter(Boolean));
+            const free = list.filter((e) => !used.has(e.key));
+            for (let i = 0; i < specs.length && free.length; i++)
+              if (!p.slots[i]) p.slots[i] = free.shift().key;
+            redraw();
+          },
+          "list-plus",
+          "ns-link",
+        );
+        block.createDiv({
+          cls: "ns-help",
           text: t(
-            p.source === "group"
-              ? "先选择上方的来源与分组。需要至少一条可绑定素材。"
-              : "当前来源没有可绑定的素材。请更换来源或先收录素材。",
-            "Choose a source with at least one snippet. For a group, select both note and group.",
+            "点键位选素材，× 只解除绑定。保存后生效。",
+            "Click a slot to choose a snippet. × unbinds it. Save to apply.",
           ),
         });
-        this.footer();
-        return;
-      }
-      const top = section(block, t("绑定素材", "Bind snippets"));
-      button(
-        top,
-        t(
-          p.source === "group" ? "按分组顺序填空位" : "按笔记顺序填空位",
-          "Fill empty slots",
-        ),
-        () => {
-          const used = new Set(p.slots.filter(Boolean));
-          const free = list.filter((e) => !used.has(e.key));
-          for (let i = 0; i < specs.length && free.length; i++)
-            if (!p.slots[i]) p.slots[i] = free.shift().key;
-          redraw();
-        },
-        "list-plus",
-        "ns-link",
-      );
-      block.createDiv({
-        cls: "ns-help",
-        text: t(
-          "点键位选素材，× 只解除绑定。保存后生效。",
-          "Click a slot to choose a snippet. × unbinds it. Save to apply.",
-        ),
-      });
-      const grid = block.createDiv({ cls: "ns-matrix" });
-      for (const [i, key] of Array.from(specs).entries()) {
-        const entry = list.find((x) => x.key === p.slots[i]);
-        const cell = grid.createDiv({ cls: "ns-cell" });
-        const assign = button(cell, "", () =>
-          new SlotPicker(this.app, list, (x) => {
-            p.slots[i] = x.key;
-            redraw();
-          }).open(),
-        );
-        keys(assign, [key.toUpperCase()]);
-        const val = assign.createSpan();
-        if (entry) {
-          assign.title = entry.body;
-          preview(val, entry);
-        } else if (p.slots[i]) val.setText(t("重新绑定", "Reassign"));
-        else {
-          icon(val, "plus");
-          assign.classList.add("is-empty");
-        }
-        assign.setAttribute(
-          "aria-label",
-          key.toUpperCase() +
-            " · " +
-            (entry?.alias || entry?.body || t("绑定", "Assign")),
-        );
-        if (p.slots[i]) {
-          const unbind = button(
-            cell,
-            "",
-            () => {
-              p.slots[i] = null;
+        const grid = block.createDiv({ cls: "ns-matrix" });
+        for (const [i, key] of Array.from(specs).entries()) {
+          const entry = list.find((x) => x.key === p.slots[i]);
+          const cell = grid.createDiv({ cls: "ns-cell" });
+          const assign = button(cell, "", () =>
+            new SlotPicker(this.app, list, (x) => {
+              p.slots[i] = x.key;
               redraw();
-            },
-            "x",
-            "ns-icon-btn",
+            }).open(),
           );
-          unbind.setAttribute("aria-label", t("解绑 ", "Clear ") + key);
+          keys(assign, [key.toUpperCase()]);
+          const val = assign.createSpan();
+          if (entry) {
+            assign.title = entry.body;
+            preview(val, entry);
+          } else if (p.slots[i]) val.setText(t("重新绑定", "Reassign"));
+          else {
+            icon(val, "plus");
+            assign.classList.add("is-empty");
+          }
+          assign.setAttribute(
+            "aria-label",
+            key.toUpperCase() +
+              " · " +
+              (entry?.alias || entry?.body || t("绑定", "Assign")),
+          );
+          if (p.slots[i]) {
+            const unbind = button(
+              cell,
+              "",
+              () => {
+                p.slots[i] = null;
+                redraw();
+              },
+              "x",
+              "ns-icon-btn",
+            );
+            unbind.setAttribute("aria-label", t("解绑 ", "Clear ") + key);
+          }
         }
-      }
-      const refresh = button(
-        block,
-        t("按键有变化，刷新面板", "Refresh changed keys"),
-        redraw,
-        "refresh-cw",
-        "ns-link",
-      );
-      refresh.hidden = true;
-      adv.addEventListener("input", () =>
-        queueMicrotask(() => {
-          refresh.hidden = keysFor(s, p).direct === specs;
-        }),
-      );
+        const refresh = button(
+          block,
+          t("按键有变化，刷新面板", "Refresh changed keys"),
+          redraw,
+          "refresh-cw",
+          "ns-link",
+        );
+        refresh.hidden = true;
+        adv.oninput = () =>
+          queueMicrotask(() => {
+            refresh.hidden = keysFor(s, p).direct === specs;
+          });
+      };
+      this.refreshSlots();
     }
     this.footer();
   }
@@ -376,8 +400,12 @@ class ProfileModal extends Modal {
     keys(el, [first]);
     icon(el, "arrow-right");
     el.createSpan({
-      text:
-        p.source === "quick"
+      text: p.extraScopes?.length
+        ? String(p.extraScopes.length + 1) +
+          (p.source === "group"
+            ? t(" 个分组", " groups")
+            : t(" 篇笔记", " notes"))
+        : p.source === "quick"
           ? t("默认与临时素材", "Default + local")
           : p.source === "group"
             ? p.group || t("指定分组", "Group")
@@ -432,7 +460,10 @@ class ProfileModal extends Modal {
   }
   async save() {
     const p = this.p,
-      s = this.plugin.settings;
+      s = {
+        ...this.plugin.settings,
+        profiles: [...this.plugin.settings.profiles],
+      };
     if (this.global) {
       if (warnKeys(p)) return;
       s.keys = p;
@@ -452,20 +483,46 @@ class ProfileModal extends Modal {
           s.profiles.some((x) => x.name === p.name && x.id !== p.id)
         )
           return new Notice(t("请输入唯一的方案名", "Choose a unique name"));
-        if (/\s/.test(p.trigger) || triggerConflict(s, p))
-          return new Notice(
-            t(
-              "触发符冲突或含空格，请检查中英文等效字符",
-              "Trigger is in use or contains whitespace",
-            ),
+        if (/\s/.test(p.trigger))
+          return new Notice(t("触发符不能含空格", "No whitespace in triggers"));
+        if (["file", "group"].includes(p.source)) {
+          const files = new Set(
+            [...this.plugin.sources.keys()].map((f) => f.path),
           );
-        if (
-          ["file", "group"].includes(p.source) &&
-          ![...this.plugin.sources.keys()].some((f) => f.path === p.file)
-        )
-          return new Notice(t("请选择来源笔记", "Choose a source"));
-        if (p.source === "group" && !p.group)
-          return new Notice(t("请选择分组", "Choose a group"));
+          const available =
+            p.source === "group"
+              ? new Set(
+                  this.plugin.index.headings.map((h) =>
+                    JSON.stringify([h.source.path, h.path.join("/")]),
+                  ),
+                )
+              : null;
+          if (!p.file || (p.source === "group" && !p.group))
+            return new Notice(t("请至少勾选一项", "Select at least one match"));
+          const seen = new Set();
+          for (const target of profileTargets(p)) {
+            if (!files.has(target.file))
+              return new Notice(
+                t("请选择已启用的来源笔记", "Choose an enabled source"),
+              );
+            const id = JSON.stringify([
+              target.file,
+              p.source === "group" ? target.group : "",
+            ]);
+            if (available && !available.has(id))
+              return new Notice(
+                t(
+                  "请在「只看已选」中移除不可用的分组",
+                  "Remove unavailable groups under Selected only",
+                ),
+              );
+            if (seen.has(id))
+              return new Notice(
+                t("请移除重复的范围", "Remove the duplicate scope"),
+              );
+            seen.add(id);
+          }
+        }
         if (
           p.sort === "fixed" &&
           (!keysFor(s, p).direct ||
@@ -474,6 +531,16 @@ class ProfileModal extends Modal {
           return new Notice(
             t("请至少绑定一个直选键", "Assign at least one direct key"),
           );
+        const draft = {
+          ...s,
+          profiles: s.profiles.some((x) => x.id === p.id)
+            ? s.profiles.map((x) => (x.id === p.id ? p : x))
+            : [...s.profiles, p],
+        };
+        if (
+          require("./resolve").editConflict(this.tab, draft, () => this.close())
+        )
+          return;
         if (
           p.trigger &&
           profiles(s).some(
@@ -495,19 +562,23 @@ class ProfileModal extends Modal {
         else s.profiles[i] = p;
       }
     }
-    await update(this.tab);
-    this.close();
+    if (await update(this.tab, s)) this.close();
   }
   onClose() {
     this.contentEl.empty();
   }
 }
-async function update(tab) {
-  const p = tab.plugin;
-  for (const m of p.menus) m.close();
-  p.bindCommands();
-  await p.persist();
+// Keep drafts outside the active configuration until the shared save succeeds.
+async function update(tab, next) {
+  try {
+    await tab.plugin.replaceConfig(next);
+  } catch (error) {
+    new Notice(error.message);
+    tab.display();
+    return false;
+  }
   tab.display();
+  return true;
 }
 function presetList() {
   return [
@@ -536,7 +607,6 @@ function profileSettings(tab, el) {
       trigger: "",
       enabled: true,
     };
-    if (source === "group") draft.file = s.source;
     if (i === 6) draft.keys = { ...baseKeys, direct: "asdfghjkl" };
     new ProfileModal(tab, draft).open();
   }
@@ -567,7 +637,6 @@ function profileSettings(tab, el) {
             : t("打开后搜索", "Type to search"),
         ].join("  ·  "),
       );
-    if (!core && p.enabled !== false) shortcutButton(plugin, row, cmd);
     const badge = row.settingEl.createDiv({ cls: "ns-badge" });
     row.settingEl.prepend(badge);
     keys(badge, [
@@ -576,8 +645,12 @@ function profileSettings(tab, el) {
     if (!core)
       row.addToggle((b) =>
         b.setValue(p.enabled !== false).onChange((v) => {
-          p.enabled = v;
-          void update(tab);
+          void update(tab, {
+            ...s,
+            profiles: s.profiles.map((item) =>
+              item.id === p.id ? { ...item, enabled: v } : item,
+            ),
+          });
         }),
       );
     row.addButton((b) =>
@@ -622,10 +695,13 @@ function profileSettings(tab, el) {
               );
               return;
             }
-            s.profiles = s.profiles.filter((v) => v.id !== p.id);
-            void update(tab);
+            void update(tab, {
+              ...s,
+              profiles: s.profiles.filter((v) => v.id !== p.id),
+            });
           }),
       );
+    if (!core && p.enabled !== false) shortcutButton(plugin, row, cmd);
   }
   section(
     el,
@@ -646,7 +722,10 @@ function profileSettings(tab, el) {
     [
       5,
       "folder-tree",
-      t("只搜指定分组及其子分组", "Search one group and its children"),
+      t(
+        "选择多篇来源中的分组及子分组",
+        "Search groups and children across notes",
+      ),
     ],
   ];
   for (const [i, ico, desc] of options) {
@@ -698,8 +777,10 @@ function usageSettings(tab, more) {
           b.setButtonText(t("确认清空", "Confirm"));
           return;
         }
-        plugin.library.usage = {};
-        void update(tab);
+        void update(tab, {
+          ...plugin.settings,
+          library: { ...plugin.library, usage: {} },
+        });
       });
     });
 }

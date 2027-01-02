@@ -34,10 +34,11 @@ function describeShortcut(plugin, id, mac = false) {
     readBindings(plugin.app, command)?.map((k) => label(k, mac)) || [];
   return { command, captions };
 }
-function openHotkeys(plugin, command) {
+function openHotkeys(plugin, command, filter) {
   const { setting, commands } = plugin.app;
   if (!setting?.openTabById) return false;
-  const name = commands?.commands?.[command]?.name || plugin.manifest.name;
+  const name =
+    filter || commands?.commands?.[command]?.name || plugin.manifest.name;
   const target =
     setting.openTabById("hotkeys") ||
     setting.settingTabs?.find((tab) => tab.id === "hotkeys");
@@ -45,6 +46,170 @@ function openHotkeys(plugin, command) {
   target.setQuery(name);
   target.searchComponent?.setValue?.(name);
   return true;
+}
+// Local layers are disjoint. Obsidian 1.16.2 still resolves a duplicated
+// native shortcut to a single command, even if its checkCallback returns false.
+function scope(id, prefix) {
+  if (!id.startsWith(prefix)) return;
+  const command = id.slice(prefix.length);
+  if (command.startsWith("candidate-") || command === "preview-expand")
+    return "results";
+  if (command.startsWith("preview-")) return "detail";
+  if (["next-field", "previous-field"].includes(command)) return "fields";
+  if (
+    ["search-snippets", "browse-snippet-headings"].includes(command) ||
+    command.startsWith("profile-")
+  )
+    return "entry";
+}
+function overlaps(a, b) {
+  return (
+    !a ||
+    !b ||
+    a === b ||
+    ([a, b].includes("entry") && ![a, b].includes("detail"))
+  );
+}
+function commandConflicts(
+  plugin,
+  mac = false,
+  t = (zh) => zh,
+  nativeOnly = [],
+) {
+  const prefix = plugin.manifest.id + ":",
+    groups = new Map();
+  for (const [id, c] of Object.entries(plugin.app.commands?.commands || {})) {
+    for (const binding of readBindings(plugin.app, id) || []) {
+      if (!binding?.key && !binding?.code) continue;
+      if (
+        id.startsWith(prefix + "preview-") &&
+        plugin.settings &&
+        !require("./keyboard").allowed(
+          plugin.settings,
+          id.slice((prefix + "preview-").length),
+        )
+      )
+        continue;
+      if (
+        id === prefix + "candidate-bind" &&
+        plugin.settings &&
+        (!plugin.settings.showBind ||
+          !require("./features").enabled(plugin.settings, "custom"))
+      )
+        continue;
+      const key = label({ ...binding, modifiers: [] }, mac).toUpperCase();
+      const mods = [
+        ...new Set(
+          (binding.modifiers || []).map((m) =>
+            m === "Mod" ? (mac ? "Meta" : "Ctrl") : m,
+          ),
+        ),
+      ].sort();
+      const code = JSON.stringify([mods, key]);
+      if (!groups.has(code))
+        groups.set(code, {
+          label: label(binding, mac),
+          commands: [],
+          owners: [],
+        });
+      const group = groups.get(code);
+      const layer = scope(id, prefix);
+      if (
+        layer &&
+        plugin.settings &&
+        (!mods.length ||
+          (mods.length === 1 && mods[0] === "Shift" && key === "SPACE"))
+      ) {
+        for (const name of require("./conflicts").localOwners(
+          plugin.settings,
+          layer,
+          key,
+          !!mods.length,
+          t,
+        ))
+          if (!group.owners.includes(name)) group.owners.push(name);
+      }
+      if (!group.commands.some((x) => x.id === id))
+        group.commands.push({ id, name: c.name || id });
+    }
+  }
+  return [...groups.values()].filter((g) => {
+    if (g.owners.length) return true;
+    if (
+      g.commands.length < 2 ||
+      !g.commands.some((c) => c.id.startsWith(prefix))
+    )
+      return false;
+    if (
+      g.commands.some((c, i) =>
+        g.commands
+          .slice(i + 1)
+          .some((other) =>
+            overlaps(scope(c.id, prefix), scope(other.id, prefix)),
+          ),
+      )
+    )
+      return true;
+    nativeOnly.push(g);
+    return false;
+  });
+}
+function showHotkeyConflicts(plugin, el) {
+  const { Platform, Notice } = require("obsidian"),
+    { t } = require("./language");
+  const nativeOnly = [];
+  const groups = commandConflicts(
+    plugin,
+    Platform?.isMacOS || Platform?.isIosApp,
+    t,
+    nativeOnly,
+  );
+  for (const [items, title] of [
+    [groups, t("快捷键冲突", "Hotkey conflicts")],
+    [
+      nativeOnly,
+      t(
+        "原生重复绑定 · 不同界面的命令共用一个快捷键，Obsidian 可能只响应第一项。建议分开设置。",
+        "Duplicate native hotkeys · Even across views, Obsidian may run only the first command. Assign different keys.",
+      ),
+    ],
+  ]) {
+    if (!items.length) continue;
+    const panel = el.createDiv({ cls: "ns-hotkey-conflicts" });
+    panel.createEl("strong", {
+      text: title + (items === groups ? " · " + groups.length : ""),
+    });
+    for (const group of items) {
+      const box = panel.createDiv();
+      box.createEl("kbd", { text: group.label });
+      for (const owner of group.owners) box.createSpan({ text: owner + " · " });
+      for (const c of group.commands) {
+        const b = box.createEl("button", {
+          text: c.name + " ↗",
+          attr: { type: "button" },
+        });
+        b.onclick = () => {
+          try {
+            if (openHotkeys(plugin, c.id)) return;
+          } catch {}
+          new Notice(
+            t("请在快捷键设置中搜索 ", "Search in Hotkeys for ") + c.name,
+          );
+        };
+      }
+    }
+  }
+}
+function shortcutText(plugin, id) {
+  const { Platform } = require("obsidian");
+  const { t } = require("./language");
+  return (
+    describeShortcut(
+      plugin,
+      id,
+      Platform?.isMacOS || Platform?.isIosApp,
+    ).captions.join(" / ") || t("未设置", "Unassigned")
+  );
 }
 function shortcutButton(plugin, setting, id) {
   const { Platform, Notice } = require("obsidian"),
@@ -54,16 +219,23 @@ function shortcutButton(plugin, setting, id) {
     id,
     Platform?.isMacOS || Platform?.isIosApp,
   );
-  const text = captions[0] || t("设置快捷键", "Set hotkey");
+  const text = captions[0] || t("未设置", "Unassigned");
   setting.settingEl.dataset.command = command;
   setting.settingEl.addClass("ns-shortcut-line");
   setting.addButton((b) => {
+    b.buttonEl.classList.add("ns-hotkey-link");
     b.setButtonText(
       text + (captions.length > 1 ? " +" + (captions.length - 1) : "") + " ↗",
     );
     b.buttonEl.title =
       captions.join(" / ") ||
       t("在 Obsidian 快捷键设置中修改", "Edit in Obsidian hotkeys");
+    b.buttonEl.setAttribute(
+      "aria-label",
+      (plugin.app.commands?.commands?.[command]?.name || id) +
+        " · " +
+        b.buttonEl.title,
+    );
     b.onClick(() => {
       try {
         if (openHotkeys(plugin, command)) return;
@@ -160,10 +332,13 @@ function showUnused(tab, el) {
   }
 }
 module.exports = {
+  commandConflicts,
+  showHotkeyConflicts,
   unusedBindings,
   clearUnused,
   showUnused,
   shortcutButton,
+  shortcutText,
   readBindings,
   label,
   describeShortcut,

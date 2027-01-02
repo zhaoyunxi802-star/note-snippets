@@ -1,3 +1,19 @@
+const {
+  context,
+  imeKey,
+  composing,
+  editorComposing,
+  resultActions,
+  cycle,
+} = require("./keyboard");
+const {
+  toggleDetail,
+  closeDetail,
+  detailKey,
+  previewTitle,
+} = require("./detail");
+
+const { markMatch } = require("./preview");
 const { enabled } = require("./features");
 const { noteKey } = require("./profiles");
 const directory = require("./directory");
@@ -8,6 +24,7 @@ const {
   MarkdownRenderer,
   Component,
   Keymap,
+  Platform,
   setIcon,
 } = require("obsidian");
 
@@ -15,6 +32,7 @@ const { profiles, keysFor, detect, findRows } = require("./profiles");
 const { readBindings } = require("./hotkeys");
 const { starts, fold } = require("./triggers");
 const { Trail } = require("./trail");
+const { showMobileFields } = require("./mobile-fields");
 const { t } = require("./language");
 const { expand, previewMarkdown } = require("./format");
 
@@ -36,6 +54,7 @@ class SnippetMenu extends SearchNavigation {
     this.plugin = plugin;
     this.rows = [];
     this.trail = new Trail();
+    this.mobileFields = !!Platform?.isMobile && !plugin.modal;
     this.first = null;
     this.compositionActive = false;
     this.committed = null;
@@ -53,12 +72,20 @@ class SnippetMenu extends SearchNavigation {
     };
     this.outside = (e) => {
       if (this.popup?.contains(e.target) || this.keepFocus?.(e.target)) return;
+      if (
+        this.mobileFields &&
+        this.trail.active &&
+        (this.fieldTip?.contains(e.target) ||
+          (this.from === null && e.target.closest?.(".mobile-toolbar")))
+      )
+        return;
       this.first = null;
-      this.trail.clear();
+      this.cancelFields();
       this.close();
     };
     this.reposition = () => {
-      this.fieldTip?.remove();
+      if (this.mobileFields) this.scheduleField();
+      else this.fieldTip?.remove();
       if (this.popup) this.schedule();
     };
     // Canvas can adopt an already-created editor into its own document.
@@ -67,6 +94,10 @@ class SnippetMenu extends SearchNavigation {
       if (!win || win === this.win) return;
       this.listeners?.abort();
       if (this.win) {
+        this.orphanedPreedit = false;
+        this.compositionActive = false;
+        this.pageComposition = null;
+        if (this.mobileFields) this.cancelFields();
         this.win.cancelAnimationFrame(this.frame);
         this.frame = 0;
         this.close();
@@ -80,7 +111,7 @@ class SnippetMenu extends SearchNavigation {
         "compositionstart",
         () => {
           this.pageComposition =
-            this.from !== null &&
+            context(this) === "results" &&
             this.pageSize &&
             this.rows.length > this.pageSize &&
             (this.plugin.settings.pageNext || this.plugin.settings.pagePrev) &&
@@ -93,28 +124,41 @@ class SnippetMenu extends SearchNavigation {
                   popup: this.popup,
                 }
               : null;
+          this.orphanedPreedit = false;
           this.compositionActive = true;
+          this.scheduleField();
           this.first = null;
           this.committed = null;
         },
         options,
       );
       view.contentDOM.addEventListener(
+        "compositionupdate",
+        () => {
+          this.orphanedPreedit = false;
+          this.compositionActive = true;
+        },
+        options,
+      );
+      view.contentDOM.addEventListener(
         "compositionend",
         (event) => {
+          this.orphanedPreedit = false;
           this.compositionActive = false;
+          this.scheduleField();
           const before = this.pageComposition;
           this.pageComposition = null;
-          if (before && event.data?.length === 1) {
-            const dir = this.pageDirection({ key: event.data });
+          if (before && event.data && Array.from(event.data).length === 1) {
+            const dir = this.pageDirection({ key: event.data }, before.query);
             // Canvas applies the committed text after compositionend microtasks.
             if (dir)
               this.win.setTimeout(() => {
                 if (
+                  context(this) !== "results" ||
                   this.popup !== before.popup ||
                   !this.focused ||
                   this.from !== before.start ||
-                  this.head !== before.head + 1 ||
+                  this.head !== before.head + event.data.length ||
                   this.query() !== before.query + event.data ||
                   this.view.state.readOnly ||
                   this.compositionActive
@@ -142,7 +186,14 @@ class SnippetMenu extends SearchNavigation {
           this.fieldTip?.remove();
           this.first = null;
           this.committed = null;
+          if (
+            this.compositionActive &&
+            view.compositionStarted &&
+            !view.composing
+          )
+            this.orphanedPreedit = true;
           this.compositionActive = false;
+          this.pageComposition = null;
           queueMicrotask(() => {
             if (!this.focused) this.close();
           });
@@ -150,6 +201,16 @@ class SnippetMenu extends SearchNavigation {
         options,
       );
       const host = this.canvasFrame?.ownerDocument.defaultView;
+      if (this.mobileFields) {
+        const viewport = (host ?? win).visualViewport;
+        viewport?.addEventListener("resize", this.reposition, options);
+        viewport?.addEventListener("scroll", this.reposition, options);
+        view.contentDOM.addEventListener(
+          "focus",
+          () => this.scheduleField(),
+          options,
+        );
+      }
       for (const target of host ? [win, host] : [win]) {
         target.addEventListener("pointerdown", this.outside, options);
         target.addEventListener("resize", this.reposition, options);
@@ -188,7 +249,7 @@ class SnippetMenu extends SearchNavigation {
       this.releasePickFocus();
       return;
     }
-    if (this.compositionActive || v.composing || !this.focused) return;
+    if (editorComposing(this) || !this.focused) return;
     if (!this.pickTarget) {
       let target = this.popup;
       // Canvas iframe and card editors must keep focus in the same node.
@@ -204,6 +265,7 @@ class SnippetMenu extends SearchNavigation {
         t("素材选择，按方向键移动", "Snippet selection, use arrow keys"),
       );
       this.pickTarget = target;
+      require("./keyboard").trackIME(target);
       target.onblur = () =>
         queueMicrotask(() => {
           if (this.pickTarget === target && !this.focused) this.close();
@@ -225,17 +287,6 @@ class SnippetMenu extends SearchNavigation {
       this.view.focus();
     if (el !== this.popup) el.remove();
   }
-  // Some IMEs report Process/229 even for a non-editable target. Map only
-  // bound keys in selection mode. Ongoing preedit belongs to the IME.
-  selectionKey(e) {
-    if (e.keyCode !== 229 && e.key !== "Process" && e.key !== "Unidentified")
-      return e.key;
-    if (!this.pick || this.from === null || e.ctrlKey || e.altKey || e.metaKey)
-      return "";
-    if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(-1).toLowerCase();
-    if (/^Digit[0-9]$/.test(e.code) && !e.shiftKey) return e.code.slice(-1);
-    return "";
-  }
   get focused() {
     const el = this.view.contentDOM;
     return (
@@ -247,7 +298,10 @@ class SnippetMenu extends SearchNavigation {
   }
   update(u) {
     this.bindInputWindow();
-    if (u.docChanged || u.selectionSet) this.fieldTip?.remove();
+    if (this.orphanedPreedit && !this.view.compositionStarted)
+      this.orphanedPreedit = false;
+    if (!this.mobileFields && (u.docChanged || u.selectionSet))
+      this.fieldTip?.remove();
     if (this.first?.sealed && (u.docChanged || u.selectionSet))
       this.first = null;
     if (this.first && u.docChanged)
@@ -257,7 +311,18 @@ class SnippetMenu extends SearchNavigation {
         (tr) => tr.isUserEvent?.("undo") || tr.isUserEvent?.("redo"),
       )
     )
-      this.trail.clear();
+      this.cancelFields();
+    if (this.mobileFields && this.trail.active) {
+      if (
+        !editorComposing(this) &&
+        (u.state.readOnly ||
+          !u.state.selection.main.empty ||
+          u.state.selection.ranges.length !== 1)
+      )
+        this.cancelFields();
+      else if (u.docChanged || u.selectionSet || u.geometryChanged)
+        this.scheduleField();
+    }
     if (this.trail.active && u.docChanged) this.trail.map(u.changes);
     // Some IMEs report only a Process keydown, then commit punctuation via
     // CodeMirror. Inspect the committed range, never the composing text.
@@ -297,7 +362,7 @@ class SnippetMenu extends SearchNavigation {
   afterTyping() {
     const item = this.committed,
       v = this.view;
-    if (!item || this.compositionActive || v.composing) return;
+    if (!item || editorComposing(this)) return;
     this.committed = null;
     if (
       !this.dual ||
@@ -409,17 +474,16 @@ class SnippetMenu extends SearchNavigation {
   switchProfile(id, keep = true) {
     const p = this.profileFor(id);
     if (!p) return;
-    const old = this.query() || "";
-    const raw =
-      keep && !this.scope && p.id !== "localSave"
-        ? old.slice(this.prefix?.length || 0)
-        : "";
+    const carry =
+      keep && p.id !== "localSave" && this.profile?.id !== "localSave";
+    const raw = carry ? this.contentTerm() : "";
+    const key = carry ? this.resultKey : undefined;
     const start = this.from ?? this.head;
     const prefix = p.trigger || "";
     this.scope = null;
     if (start !== this.head || prefix || raw)
       this.replace(start, this.head, prefix + raw);
-    this.open(start, p);
+    this.open(start, p, key);
   }
   toggleMode() {
     this.resetDelete();
@@ -438,8 +502,35 @@ class SnippetMenu extends SearchNavigation {
       ? Math.floor(this.selected / this.pageSize) * this.pageSize
       : 0;
   }
-  pageDirection(e) {
+  // Menu actions and longer triggers own their keys before optional page shortcuts.
+  pageKey(value, raw = this.query()) {
+    if (!value) return "";
+    const s = this.plugin.settings;
+    const norm = (k) => fold(k || "", this.dual);
+    const key = norm(value);
+    if (key === " " || key === "/" || key === norm(s.aliasSeparator)) return "";
     if (
+      !this.locked &&
+      raw != null &&
+      this.triggers.some((trigger) => starts(trigger, raw + value, this.dual))
+    )
+      return "";
+    if (this.plugin.library && enabled(s, "custom") && this.keys) {
+      const same = (k) => norm(k).toLowerCase() === key.toLowerCase();
+      if (this.canPick && same(this.keys.toggle)) return "";
+      if (
+        this.pick &&
+        Object.entries(this.keys).some(([action, k]) =>
+          action === "direct" ? Array.from(k).some(same) : same(k),
+        )
+      )
+        return "";
+    }
+    return value;
+  }
+  pageDirection(e, raw) {
+    if (
+      imeKey(e) ||
       !this.pageSize ||
       this.rows.length <= this.pageSize ||
       e.ctrlKey ||
@@ -451,29 +542,16 @@ class SnippetMenu extends SearchNavigation {
     if (e.key === "PageDown") return 1;
     const s = this.plugin.settings;
     if (!s.pagePrev && !s.pageNext) return 0;
-    let k = e.key;
-    // Windows IMEs may deliver Process instead of the punctuation key.
-    if (e.keyCode === 229 || k === "Process" || k === "Unidentified") {
-      const pair = {
-        BracketLeft: "[{",
-        BracketRight: "]}",
-        Semicolon: ";:",
-        Comma: ",<",
-        Period: ".>",
-        Minus: "-_",
-        Equal: "=+",
-        Backquote: "`~",
-        Quote: "'\"",
-      }[e.code];
-      k = this.dual && pair ? pair[Number(!!e.shiftKey)] : this.selectionKey(e);
-    }
-    if (!k || k.length !== 1) return 0;
+    const k = e.key;
+    if (!k || Array.from(k).length !== 1) return 0;
     const key = fold(k, this.dual);
-    return key === fold(s.pagePrev || "", this.dual)
-      ? -1
-      : key === fold(s.pageNext || "", this.dual)
-        ? 1
-        : 0;
+    const dir =
+      key === fold(s.pagePrev || "", this.dual)
+        ? -1
+        : key === fold(s.pageNext || "", this.dual)
+          ? 1
+          : 0;
+    return dir && this.pageKey(k, raw) ? dir : 0;
   }
   flipPage(direction) {
     const target = this.pageStart + direction * this.pageSize;
@@ -503,12 +581,12 @@ class SnippetMenu extends SearchNavigation {
       };
       footer.append(b);
     };
-    add(-1, s.pagePrev || "PgUp", t("上一页", "Previous page"));
+    add(-1, this.pageKey(s.pagePrev) || "PgUp", t("上一页", "Previous page"));
     docLabel(
       footer,
       this.pageStart / size + 1 + " / " + Math.ceil(this.rows.length / size),
     );
-    add(1, s.pageNext || "PgDn", t("下一页", "Next page"));
+    add(1, this.pageKey(s.pageNext) || "PgDn", t("下一页", "Next page"));
     this.popup.append(footer);
   }
   directKey(row, i) {
@@ -598,6 +676,7 @@ class SnippetMenu extends SearchNavigation {
     this.popup.prepend(bar);
   }
   select(i) {
+    closeDetail(this);
     if (!this.rows.length) return;
     this.resetDelete();
     const previous = this.items.children[this.selected - this.firstRendered];
@@ -712,7 +791,8 @@ class SnippetMenu extends SearchNavigation {
       ? text
       : null;
   }
-  open(from, locked = null) {
+  open(from, locked = null, keepKey) {
+    if (this.mobileFields) this.fieldTip?.remove();
     this.resetLocations();
     this.scope = null;
     this.committed = null;
@@ -723,7 +803,7 @@ class SnippetMenu extends SearchNavigation {
     this.from = from;
     this.selected = 0;
     this.lastQuery = null;
-    this.refresh();
+    this.refresh(keepKey);
   }
   close(restore = true) {
     this.pageComposition = null;
@@ -745,13 +825,15 @@ class SnippetMenu extends SearchNavigation {
     this.popup?.remove();
     this.popup = null;
     this.items = null;
+    this.scheduleField();
   }
   releasePreviews() {
+    closeDetail(this, false);
     this.observer?.disconnect();
     this.previews?.unload();
     this.previews = null;
   }
-  refresh() {
+  refresh(keepKey) {
     if (this.from === null || this.compositionActive) return;
     const raw = this.query();
     if (raw === null || !this.focused) {
@@ -790,6 +872,7 @@ class SnippetMenu extends SearchNavigation {
       if (this.scope && !raw.startsWith(this.scope.prefix)) this.scope = null;
       this.browse = p.id === "browse" || !!this.scope;
       const term = this.resolveScope(raw.slice(this.prefix.length));
+      this.previewQuery = this.locating ? "" : term;
       const text = (this.scope?.group || "") + term;
       this.matches = this.locating
         ? this.locationMatches()
@@ -841,17 +924,12 @@ class SnippetMenu extends SearchNavigation {
         )
           this.notes.set(row.source.path, row.source);
       }
-      this.filterRows();
-      if (previous)
-        this.selected = Math.max(
-          0,
-          this.rows.findIndex((r) => r.entry?.key === previous),
-        );
+      this.filterRows(keepKey ?? previous);
       this.draw();
     }
     this.position();
   }
-  filterRows() {
+  filterRows(keepKey) {
     let rows = this.sourcePath
       ? this.matches.filter(
           (r) => r.source?.path === this.sourcePath && !r.entry?.localId,
@@ -867,6 +945,14 @@ class SnippetMenu extends SearchNavigation {
     this.rows = this.profile.limit ? rows.slice(0, this.profile.limit) : rows;
     if (this.rows.length < rows.length && rows.at(-1)?.type === "add")
       this.rows.push(rows.at(-1));
+    // Match after filtering, grouping and limits. A previous index may now
+    // point at an unrelated snippet, or even at the capture action.
+    this.selected = keepKey
+      ? Math.max(
+          0,
+          this.rows.findIndex((r) => r.entry?.key === keepKey),
+        )
+      : 0;
   }
   draw() {
     const doc = this.popupHost.ownerDocument;
@@ -880,7 +966,7 @@ class SnippetMenu extends SearchNavigation {
       });
       this.popup.addEventListener("scroll", () => {
         const pop = this.popup;
-        if (this.pageSize) return;
+        if (this.pageSize || this.detail) return;
         if (
           pop &&
           !this.sourceInput &&
@@ -907,6 +993,7 @@ class SnippetMenu extends SearchNavigation {
       this.popup.addEventListener("click", (e) => {
         if (this.sourceInput) return;
         e.preventDefault();
+        if (this.detail) return;
         const row = e.target.closest("[data-index]");
         if (row) {
           const index = Number(row.dataset.index);
@@ -936,6 +1023,11 @@ class SnippetMenu extends SearchNavigation {
                 );
               return;
             }
+            if (action === "expand" || action === "origin")
+              this.selectAction(
+                this.rows[index],
+                e.target.closest("button[data-action]"),
+              );
             void this.runAction(this.rows[index], action);
             return;
           }
@@ -1003,6 +1095,8 @@ class SnippetMenu extends SearchNavigation {
     this.rendered = 0;
     this.syncPickFocus();
     if (!this.rows.length) {
+      this.items.setAttribute("role", "status");
+      this.items.classList.add("ns-empty");
       this.items.textContent = this.locating
         ? t("没有匹配的文件夹或笔记", "No matching folders or notes")
         : this.profile.id === "localSave"
@@ -1027,21 +1121,7 @@ class SnippetMenu extends SearchNavigation {
           if (component !== this.previews) return;
           for (const { target, isIntersecting } of records) {
             if (!isIntersecting) continue;
-            this.observer.unobserve(target);
-            const row = this.rows[Number(target.parentElement.dataset.index)];
-            MarkdownRenderer.render(
-              this.plugin.app,
-              previewMarkdown(row),
-              target,
-              row.source.path,
-              component,
-            )
-              .then(() => {
-                if (target.isConnected) this.schedule();
-              })
-              .catch(() => {
-                target.textContent = row.body;
-              });
+            this.renderPreview(target);
           }
         },
         { root: this.popup, rootMargin: "80px" },
@@ -1054,6 +1134,28 @@ class SnippetMenu extends SearchNavigation {
       this.firstRendered + (this.pageSize || 35),
     );
     this.reveal(this.popup.querySelector(".is-selected"));
+  }
+  async renderPreview(target) {
+    if (target.dataset.started || !this.previews) return;
+    target.dataset.started = "true";
+    this.observer.unobserve(target);
+    const row = this.rows[Number(target.parentElement.dataset.index)];
+    const component = this.previews;
+    try {
+      await MarkdownRenderer.render(
+        this.plugin.app,
+        previewMarkdown(row),
+        target,
+        row.source.path,
+        component,
+      );
+    } catch {
+      target.textContent = row.body;
+    }
+    if (component === this.previews && target.isConnected) {
+      markMatch(target, this.previewQuery);
+      this.schedule();
+    }
   }
   reveal(item) {
     if (!item || !this.popup) return;
@@ -1074,6 +1176,11 @@ class SnippetMenu extends SearchNavigation {
   }
   appendRows(first, end, prepend = false) {
     const fragment = this.items.ownerDocument.createDocumentFragment();
+    const expandTitle = this.plugin.settings.allowPreview
+      ? previewTitle(this, "expand")
+      : "";
+    const actionKeys = {};
+    const host = this.plugin.modal?.hostPlugin ?? this.plugin;
     this.rows.slice(first, end).forEach((row, offset) => {
       const item = this.popup.ownerDocument.createElement("div");
       item.className =
@@ -1082,6 +1189,8 @@ class SnippetMenu extends SearchNavigation {
       item.dataset.index = String(first + offset);
       if (this.notes.size > 1 && row.source?.path) item.title = row.source.path;
       item.setAttribute("role", "option");
+      item.setAttribute("aria-posinset", String(first + offset + 1));
+      item.setAttribute("aria-setsize", String(this.rows.length));
       item.setAttribute(
         "aria-selected",
         String(first + offset === this.selected),
@@ -1177,13 +1286,6 @@ class SnippetMenu extends SearchNavigation {
             e.stopPropagation();
             showSources(this, row.origins);
           };
-        } else if (this.notes.size > 1 && this.profile.route) {
-          const tag = docLabel(
-            item,
-            row.source.path.split("/").pop().replace(/\.md$/i, ""),
-          );
-          tag.title = row.source.path;
-          tag.className = "ns-local ns-file-tag";
         }
         this.observer.observe(preview);
       } else {
@@ -1191,7 +1293,10 @@ class SnippetMenu extends SearchNavigation {
           row.type === "heading"
             ? (this.locations && row.heading
                 ? "H" + row.path.length + "  "
-                : "▸ ") + row.label
+                : "▸ ") +
+              (this.notes.size > 1 && row.heading
+                ? row.heading.name
+                : row.label)
             : row.type === "alias"
               ? (row.alias
                   ? t("添加别名", "Add alias")
@@ -1204,6 +1309,19 @@ class SnippetMenu extends SearchNavigation {
               : row.local
                 ? this.captureLabel + (row.alias ? " · " + row.alias : "")
                 : t("存入素材笔记", "Save to default note");
+      }
+      if (
+        this.notes.size > 1 &&
+        row.source?.path &&
+        ((row.type === "heading" && row.heading) ||
+          (row.type === "entry" &&
+            !row.entry.localId &&
+            !(row.origins?.size > 1)))
+      ) {
+        const path = row.source.path;
+        const tag = docLabel(item, path.split("/").pop().replace(/\.md$/i, ""));
+        tag.title = path;
+        tag.className = "ns-local ns-file-tag";
       }
       if (
         row.type === "heading" &&
@@ -1227,37 +1345,15 @@ class SnippetMenu extends SearchNavigation {
             : t("存到 · ", "Save in · ")) + label,
         ).className = "ns-location-detail";
       }
-      const actions =
-        row.origins?.size > 1
-          ? []
-          : this.plugin.canDelete?.(row)
-            ? ["edit", "delete"]
-            : row.type === "heading" &&
-                row.heading &&
-                this.plugin.writable?.(row.source)
-              ? ["edit", "delete"]
-              : [];
+      const actions = resultActions(this.plugin, row, this.profile);
       const key = this.directKey(row, first + offset);
       if (key) {
         const k = docLabel(item, key.toUpperCase());
         k.className = "ns-key";
         item.prepend(k);
       }
-      if (row.entry?.localId && this.plugin.canPromote?.(row) !== false)
-        actions.push("promote");
-      if (
-        enabled(this.plugin.settings, "custom") &&
-        this.plugin.settings.showBind === true &&
-        !this.plugin.modal &&
-        row.type === "entry" &&
-        row.entry?.key &&
-        !row.entry.localId &&
-        !row.origins &&
-        this.profile.sort !== "fixed"
-      )
-        actions.push("bind");
-      let layer = item;
-      if (actions.length && !this.items.classList.contains("ns-grid")) {
+      let layer;
+      if (actions.length) {
         item.classList.add("ns-has-actions");
         const more = item.ownerDocument.createElement("button");
         more.type = "button";
@@ -1269,6 +1365,15 @@ class SnippetMenu extends SearchNavigation {
         more.setAttribute("aria-expanded", "false");
         layer = item.ownerDocument.createElement("div");
         layer.className = "ns-action-layer";
+        layer.setAttribute("role", "group");
+        layer.setAttribute(
+          "aria-label",
+          t(
+            "← → 切换操作，Enter 执行，首项按 ← 或任意项按 Esc 返回",
+            "← → switch actions, Enter runs, Esc or ← at the first action returns",
+          ),
+        );
+        layer.title = layer.getAttribute("aria-label");
         layer.hidden = true;
         item.append(layer, more);
       }
@@ -1280,15 +1385,20 @@ class SnippetMenu extends SearchNavigation {
         button.className = "note-snippets-delete";
         button.setAttribute("aria-label", this.actionLabel(action));
         button.textContent = this.actionLabel(action);
-        button.title =
-          button.textContent +
-          (action === "bind"
-            ? " Ctrl+Shift+B"
-            : action === "edit"
-              ? " Ctrl+Shift+E"
-              : "") +
-          " · " +
-          row.source.path;
+        const shortcut =
+          (action === "bind" || action === "edit") && host.manifest && host.app
+            ? (actionKeys[action] ??= require("./hotkeys").shortcutText(
+                host,
+                "candidate-" + action,
+              ))
+            : "";
+        button.title = [
+          action === "expand" ? expandTitle : button.textContent,
+          shortcut,
+          row.source.path,
+        ]
+          .filter(Boolean)
+          .join(" · ");
         layer.append(button);
       }
     });
@@ -1301,6 +1411,8 @@ class SnippetMenu extends SearchNavigation {
     }
   }
   actionLabel(action) {
+    if (action === "expand") return t("展开", "Expand");
+    if (action === "origin") return t("选择出处", "Choose origin");
     if (action === "bind") return t("绑键", "Bind");
     if (action === "promote") return t("转通用", "Promote");
     return action === "delete" ? t("删除", "Delete") : t("编辑", "Edit");
@@ -1318,16 +1430,18 @@ class SnippetMenu extends SearchNavigation {
     more.setAttribute("aria-label", more.title);
   }
   selectAction(row, button) {
+    const scroll = this.deleteAction?.scroll ?? this.popup.scrollTop;
     this.resetDelete();
     if (!button) return;
     const action = button.dataset.action;
-    this.deleteAction = { row, button, action };
+    this.deleteAction = { row, button, action, scroll };
     this.setActionLayer(button, true);
     button.classList.add("is-armed");
-    button.textContent =
-      (action === "delete"
-        ? t("确认删除", "Confirm deletion")
-        : this.actionLabel(action)) + " ↵";
+    button.textContent = this.actionLabel(action) + " ↵";
+    button.setAttribute("aria-pressed", "true");
+    const layer = button.parentElement;
+    layer.scrollLeft =
+      button.offsetLeft - (layer.clientWidth - button.offsetWidth) / 2;
   }
   resetDelete() {
     if (!this.deleteAction) return;
@@ -1336,10 +1450,16 @@ class SnippetMenu extends SearchNavigation {
     button.classList.remove("is-armed");
     button.setAttribute("aria-label", this.actionLabel(action));
     button.textContent = this.actionLabel(action);
+    button.removeAttribute("aria-pressed");
+    if (this.popup) this.popup.scrollTop = this.deleteAction.scroll;
     this.deleteAction = null;
   }
   runAction(row, action) {
-    if (row?.origins?.size > 1) return;
+    if (action === "expand") return toggleDetail(this);
+    if (row?.origins?.size > 1) {
+      if (action === "origin") showSources(this, row.origins);
+      return;
+    }
     if (action === "promote") {
       if (this.saving) return;
       this.saving = true;
@@ -1376,6 +1496,8 @@ class SnippetMenu extends SearchNavigation {
   }
   // An unchanged editor can safely resume the menu after dismissing a dialog.
   openDialog(action, row) {
+    const returnToAction = !!this.deleteAction,
+      scroll = this.deleteAction?.scroll ?? this.popup?.scrollTop ?? 0;
     const {
       from,
       head,
@@ -1462,6 +1584,23 @@ class SnippetMenu extends SearchNavigation {
         this.refresh();
         if (this.rows.length)
           this.select(Math.min(selected, this.rows.length - 1));
+        if (this.popup) {
+          this.popup.scrollTop = scroll;
+          const current = this.rows[this.selected];
+          if (
+            returnToAction &&
+            current &&
+            current.source === row.source &&
+            current.body === row.body &&
+            current.heading === row.heading
+          )
+            this.selectAction(
+              current,
+              this.items.querySelector(
+                '.is-selected [data-action="' + action + '"]',
+              ),
+            );
+        }
       });
     };
     modal.open();
@@ -1470,7 +1609,7 @@ class SnippetMenu extends SearchNavigation {
     if (this.deleting || !this.plugin.canDelete?.(row)) return;
     if (
       this.plugin.settings.confirmDelete &&
-      (this.deleteAction?.row !== row || this.deleteAction.action !== "delete")
+      (this.deleteAction?.row !== row || !this.deleteAction.confirming)
     ) {
       this.selectAction(
         row,
@@ -1478,6 +1617,12 @@ class SnippetMenu extends SearchNavigation {
           '[data-action="delete"]',
         ),
       );
+      if (this.deleteAction) {
+        this.deleteAction.confirming = true;
+        const b = this.deleteAction.button;
+        b.textContent = t("确认删除", "Confirm delete") + " ↵";
+        b.setAttribute("aria-label", b.textContent);
+      }
       return;
     }
     this.resetDelete();
@@ -1535,7 +1680,7 @@ class SnippetMenu extends SearchNavigation {
   }
   position() {
     if (!this.popup) return;
-    this.fitRows();
+    if (!this.detail) this.fitRows();
     const pop = this.popup;
     const caret = this.view.coordsAtPos(this.head);
     const anchor =
@@ -1552,16 +1697,7 @@ class SnippetMenu extends SearchNavigation {
       return;
     }
     const win = pop.ownerDocument.defaultView;
-    let { left, top, bottom } = rect;
-    const frame = this.canvasFrame;
-    if (frame && frame.offsetWidth && frame.offsetHeight) {
-      const bounds = frame.getBoundingClientRect();
-      const sx = bounds.width / frame.offsetWidth;
-      const sy = bounds.height / frame.offsetHeight;
-      left = bounds.left + (left + frame.clientLeft) * sx;
-      top = bounds.top + (top + frame.clientTop) * sy;
-      bottom = bounds.top + (bottom + frame.clientTop) * sy;
-    }
+    const { left, top, bottom } = this.hostRect(rect);
     const below = bottom + 4;
     const roomBelow = Math.max(0, win.innerHeight - below - 4);
     const roomAbove = Math.max(0, top - 8);
@@ -1584,6 +1720,19 @@ class SnippetMenu extends SearchNavigation {
       ((scoped ? !above : pop.offsetHeight <= roomBelow)
         ? below
         : Math.max(4, top - pop.offsetHeight - 4)) + "px";
+  }
+  hostRect(rect) {
+    let { left, top, bottom } = rect;
+    const frame = this.canvasFrame;
+    if (frame && frame.offsetWidth && frame.offsetHeight) {
+      const bounds = frame.getBoundingClientRect();
+      const sx = bounds.width / frame.offsetWidth;
+      const sy = bounds.height / frame.offsetHeight;
+      left = bounds.left + (left + frame.clientLeft) * sx;
+      top = bounds.top + (top + frame.clientTop) * sy;
+      bottom = bounds.top + (bottom + frame.clientTop) * sy;
+    }
+    return { left, top, bottom };
   }
   async accept() {
     const row = this.rows[this.selected];
@@ -1682,7 +1831,58 @@ class SnippetMenu extends SearchNavigation {
     if (row.type === "entry") this.plugin.used?.(row.entry, this.owner?.path);
     return row;
   }
+  cancelFields() {
+    this.trail.clear();
+    this.fieldTip?.remove();
+    this.fieldTip = null;
+    if (this.fieldFrame) this.win.cancelAnimationFrame(this.fieldFrame);
+    this.fieldFrame = 0;
+  }
+  scheduleField() {
+    if (
+      !this.mobileFields ||
+      !this.trail.active ||
+      this.destroyed ||
+      this.fieldFrame ||
+      this.from !== null
+    )
+      return;
+    this.fieldFrame = this.win.requestAnimationFrame(() => {
+      this.fieldFrame = 0;
+      this.showField();
+    });
+  }
+  canStepField(back) {
+    const { state, dom } = this.view;
+    return (
+      this.mobileFields &&
+      !this.destroyed &&
+      dom.isConnected &&
+      this.from === null &&
+      !this.compositionActive &&
+      !require("./keyboard").formFocused(this) &&
+      !editorComposing(this) &&
+      !state.readOnly &&
+      state.selection.ranges.length === 1 &&
+      state.selection.main.empty &&
+      this.trail.active &&
+      (!back || this.trail.i > 0)
+    );
+  }
+  stepField(back, touch = false) {
+    if (touch && !this.canStepField(back)) return false;
+    const anchor = this.trail.move(back, touch);
+    if (anchor === null) {
+      if (!this.trail.active) this.fieldTip?.remove();
+      return false;
+    }
+    this.view.dispatch({ selection: { anchor }, scrollIntoView: true });
+    if (touch && !this.focused) this.view.focus();
+    this.showField();
+    return true;
+  }
   showField() {
+    if (this.mobileFields) return showMobileFields(this);
     this.fieldTip?.remove();
     this.fieldTip = null;
     if (
@@ -1719,6 +1919,7 @@ class SnippetMenu extends SearchNavigation {
     if (this.from !== null && this.query() != null) {
       if (key === "nsLocation") return this.chooseSource();
       if (key === "nsVault") return this.allNotes();
+      return this.switchProfile(key);
     }
     this.switchProfile(key, false);
   }
@@ -1749,14 +1950,61 @@ class SnippetMenu extends SearchNavigation {
         return key;
     }
   }
+  enterActions(row) {
+    const first = this.items.children[
+      this.selected - this.firstRendered
+    ]?.querySelector("button[data-action]");
+    if (first) this.selectAction(row, first);
+    else if (row?.type === "heading") void this.accept();
+  }
+  actionKey(e) {
+    const { row, action, button } = this.deleteAction;
+    if (e.key === "Enter") {
+      if (!e.repeat && !this.deleting) void this.runAction(row, action);
+    } else if (e.key === "Escape" || e.key === " ") {
+      if (!e.repeat) this.resetDelete();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (e.repeat) return true;
+      const back = e.key === "ArrowLeft";
+      const next = back
+        ? button.previousElementSibling
+        : button.nextElementSibling;
+      if (next) this.selectAction(row, next);
+      else if (back) this.resetDelete();
+    } else if (e.key === "Tab") {
+      if (!e.repeat)
+        this.selectAction(
+          row,
+          cycle(
+            [...button.parentElement.querySelectorAll("[data-action]")],
+            button,
+            e.shiftKey,
+          ),
+        );
+    } else if (
+      e.key.length !== 1 &&
+      ![
+        "ArrowUp",
+        "ArrowDown",
+        "PageUp",
+        "PageDown",
+        "Delete",
+        "Backspace",
+      ].includes(e.key)
+    )
+      return false;
+    return true;
+  }
   onKey(e) {
     const v = this.view;
     if (
+      e.defaultPrevented ||
       !this.ownsKey(e) ||
       v.state.readOnly ||
-      e.isComposing ||
-      v.composing ||
-      this.compositionActive
+      v.state.selection.ranges.length !== 1 ||
+      imeKey(e) ||
+      composing(this, e) ||
+      this.sourceInput
     )
       return;
     if (this.committed) this.afterTyping();
@@ -1769,24 +2017,14 @@ class SnippetMenu extends SearchNavigation {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
-    if (e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified") {
-      if (this.from !== null && this.focused) {
-        const dir = this.pageDirection(e);
-        if (dir) {
-          eat();
-          if (!e.repeat) this.flipPage(dir);
-          return;
-        }
-      }
-      const key = this.selectionKey(e);
-      if (!key || !this.focused) return;
-      this.refresh();
-      if (
-        this.from !== null &&
-        this.pick &&
-        this.shortcut(e, this.rows[this.selected], key)
-      )
-        eat();
+    const modified = e.ctrlKey || e.altKey || e.metaKey;
+    const layer = context(this);
+    if (layer === "detail") {
+      if (detailKey(this, e)) eat();
+      return;
+    }
+    if (layer === "action") {
+      if (!modified && this.actionKey(e)) eat();
       return;
     }
     if (
@@ -1800,26 +2038,6 @@ class SnippetMenu extends SearchNavigation {
       if (k === "arrowup" && this.hasParent) {
         eat();
         if (!e.repeat) this.goBack();
-        return;
-      }
-    }
-    if (
-      this.from !== null &&
-      (e.ctrlKey || e.metaKey) &&
-      e.shiftKey &&
-      !e.altKey &&
-      !e.defaultPrevented
-    ) {
-      const k = e.key.toLowerCase();
-      const action = k === "b" ? "bind" : k === "e" ? "edit" : null;
-      if (
-        action &&
-        this.items?.children[this.selected - this.firstRendered]?.querySelector(
-          'button[data-action="' + action + '"]',
-        )
-      ) {
-        eat();
-        if (!e.repeat) void this.runAction(this.rows[this.selected], action);
         return;
       }
     }
@@ -1847,7 +2065,6 @@ class SnippetMenu extends SearchNavigation {
         this.activate(activation);
       return;
     }
-    const modified = e.ctrlKey || e.altKey || e.metaKey;
     if (this.from !== null) {
       this.refresh();
       if (this.from !== null && !modified) {
@@ -1866,11 +2083,6 @@ class SnippetMenu extends SearchNavigation {
         ) {
           eat();
           if (!e.repeat) this.goBack();
-          return;
-        }
-        if (!e.shiftKey && row?.origins?.size > 1 && e.key === "ArrowRight") {
-          eat();
-          showSources(this, row.origins);
           return;
         }
         if (
@@ -1908,7 +2120,7 @@ class SnippetMenu extends SearchNavigation {
           this.refresh();
           return;
         }
-        if (this.shortcut(e, row)) {
+        if (e.key !== " " && this.shortcut(e, row)) {
           eat();
           return;
         }
@@ -1918,35 +2130,8 @@ class SnippetMenu extends SearchNavigation {
         }
         if (["ArrowRight", "ArrowLeft"].includes(e.key) && !e.shiftKey) {
           eat();
-          const buttons = Array.from(
-            this.items.children[
-              this.selected - this.firstRendered
-            ]?.querySelectorAll("button[data-action]") || [],
-          );
-          const at = buttons.indexOf(this.deleteAction?.button);
-          const next =
-            e.key === "ArrowRight"
-              ? Math.min(at + 1, buttons.length - 1)
-              : at - 1;
-          this.selectAction(row, buttons[next]);
+          if (e.key === "ArrowRight" && !e.repeat) this.enterActions(row);
           return;
-        }
-        if (this.deleteAction) {
-          if (
-            e.key === "Enter" ||
-            e.key === "Backspace" ||
-            e.key === "Delete"
-          ) {
-            eat();
-            if (e.key === "Enter" && !e.repeat)
-              void this.runAction(row, this.deleteAction.action);
-            return;
-          }
-          this.resetDelete();
-          if (["Escape", "ArrowLeft", " "].includes(e.key)) {
-            eat();
-            return;
-          }
         }
         if (!e.shiftKey && (e.key === "ArrowLeft" || e.key === "Delete")) {
           eat();
@@ -1954,6 +2139,7 @@ class SnippetMenu extends SearchNavigation {
         }
         if (e.key === "Escape") {
           eat();
+          if (e.repeat) return;
           const from = this.from;
           this.close();
           if (this.trail.active) this.replace(from, this.head, "");
@@ -2005,15 +2191,14 @@ class SnippetMenu extends SearchNavigation {
           (e.shiftKey && e.key === "Insert"))
       )
         return;
-      if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
-        this.close();
+      if (!modified && e.key === "Tab" && this.trail.active) eat();
+      this.close();
+      // The key belongs to this candidate session, never also advance a field.
+      return;
     }
     if (e.key === "Tab" && !modified && this.trail.active) {
-      const anchor = this.trail.move(e.shiftKey);
-      if (anchor !== null) {
+      if (this.stepField(e.shiftKey)) {
         eat();
-        v.dispatch({ selection: { anchor }, scrollIntoView: true });
-        this.showField();
         return;
       }
     }
@@ -2022,7 +2207,7 @@ class SnippetMenu extends SearchNavigation {
         e.key,
       )
     )
-      this.trail.clear();
+      this.cancelFields();
     if (this.plugin.settings.characterTriggers === false) return;
     const s = v.state,
       triggers = this.triggers,
@@ -2082,7 +2267,7 @@ class SnippetMenu extends SearchNavigation {
   }
   destroy() {
     this.destroyed = true;
-    this.fieldTip?.remove();
+    this.cancelFields();
     this.win.cancelAnimationFrame(this.frame);
     this.close(false);
     this.view.contentDOM.removeEventListener(

@@ -1,3 +1,4 @@
+const { imeKey, trackIME } = require("./keyboard");
 const { Modal } = require("obsidian");
 const { t } = require("./language");
 const { validTriggers } = require("./config");
@@ -52,7 +53,10 @@ function bindSlot(plugin, entry, profileId, letter, trigger) {
     pos = keys.direct.length;
     keys.direct += letter;
     if (keyError(keys))
-      throw Error(t("按键冲突或面板已满", "Conflicting key or full panel."));
+      throw Error(
+        require("./conflicts").keyMessage(keys, t) ||
+          t("按键冲突或面板已满", "Conflicting key or full panel."),
+      );
   }
   if (draft.slots[pos] && draft.slots[pos] !== entry.key)
     throw Error(
@@ -204,8 +208,9 @@ class BindModal extends Modal {
         key.select();
       }
     };
+    trackIME(el);
     el.onkeydown = (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || imeKey(e)) return;
       if (
         e.target === key &&
         ["ArrowDown", "ArrowUp"].includes(e.key) &&

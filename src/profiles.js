@@ -250,9 +250,11 @@ function relocate(lib, s, oldPath, next) {
   for (const p of [s.primary, s.browser, ...(s.profiles || [])].filter(
     Boolean,
   )) {
-    if (p.file && next != null && p.file !== change(p.file)) {
-      p.file = change(p.file);
-      changed = true;
+    for (const target of profileTargets(p)) {
+      if (target.file && next != null && target.file !== change(target.file)) {
+        target.file = change(target.file);
+        changed = true;
+      }
     }
     if (p.slots)
       p.slots = p.slots.map((k) => {
@@ -263,6 +265,10 @@ function relocate(lib, s, oldPath, next) {
   }
   return changed;
 }
+// Keep the first target in the legacy file/group fields for older installs.
+function profileTargets(p) {
+  return Array.isArray(p.extraScopes) ? [p, ...p.extraScopes] : [p];
+}
 function sourceIndex(index, local, p, s) {
   const file = p.source === "default" ? s.source : p.file;
   if (p.source === "local")
@@ -271,19 +277,36 @@ function sourceIndex(index, local, p, s) {
     return local.length
       ? { ...index, entries: [...local, ...index.entries] }
       : index;
-  if (p.source === "group" && !p.group)
-    return { entries: [], headings: [], shortcuts: [] };
-  const group =
-    p.source === "group"
-      ? p.group
-          ?.split("/")
-          .map((x) => x.trim())
-          .filter(Boolean)
-      : [];
-  const accept = (e) =>
-    e.source.path === file &&
-    (!group.length ||
-      scopeKey(e.path.slice(0, group.length)) === scopeKey(group));
+  // One pass over the active index. A child covered by two scopes occurs once.
+  const targets = new Map();
+  for (const target of p.source === "default"
+    ? [{ file }]
+    : profileTargets(p)) {
+    if (!target.file) continue;
+    const parts =
+      p.source === "group"
+        ? target.group
+            ?.split("/")
+            .map((x) => x.trim())
+            .filter(Boolean)
+        : [];
+    if (p.source === "group" && !parts?.length) continue;
+    if (!targets.has(target.file)) targets.set(target.file, new Map());
+    const depths = targets.get(target.file);
+    if (!depths.has(parts.length)) depths.set(parts.length, new Set());
+    depths.get(parts.length).add(scopeKey(parts));
+  }
+  const accept = (e) => {
+    const depths = targets.get(e.source.path);
+    if (!depths) return false;
+    for (const [depth, paths] of depths)
+      if (
+        !depth ||
+        (e.path.length >= depth && paths.has(scopeKey(e.path.slice(0, depth))))
+      )
+        return true;
+    return false;
+  };
   return {
     entries: index.entries.filter(accept),
     headings: index.headings.filter(accept),
@@ -370,7 +393,11 @@ function findRows(
   )
     local.push(...localEntries(lib, owner.note.path));
   // Reuse the existing per-note index, without widening a path restriction.
-  if (!within && ["default", "group", "file"].includes(p.source)) {
+  if (
+    !within &&
+    !p.extraScopes?.length &&
+    ["default", "group", "file"].includes(p.source)
+  ) {
     const file = plugin.app?.vault?.getFileByPath?.(
       p.source === "default" ? s.source : p.file,
     );
@@ -453,6 +480,7 @@ module.exports = {
   relocate,
   forget,
   sourceIndex,
+  profileTargets,
   rankRows,
   findRows,
 };

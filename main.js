@@ -707,6 +707,266 @@ var require_headings = __commonJS({
   }
 });
 
+// src/triggers.js
+var require_triggers = __commonJS({
+  "src/triggers.js"(exports2, module2) {
+    var marks = /* @__PURE__ */ new Map([
+      ["\u3002", "."],
+      ["\u3001", "/"],
+      ["\u3010", "["],
+      ["\u3011", "]"],
+      ["\u300A", "<"],
+      ["\u300B", ">"],
+      ["\u201C", '"'],
+      ["\u201D", '"'],
+      ["\u2018", "'"],
+      ["\u2019", "'"],
+      ["\u2014", "-"],
+      ["\u2026", "^"],
+      ["\uFFE5", "$"],
+      ["\xA5", "$"],
+      ["\xB7", "`"],
+      ["\uFF5E", "~"]
+    ]);
+    function fold(value, dual = true) {
+      if (!dual) return value;
+      return value.replace(
+        /[\uFF01-\uFF5E。、【】《》“”‘’—…¥·￥]/g,
+        (c) => marks.get(c) ?? String.fromCharCode(c.charCodeAt(0) - 65248)
+      );
+    }
+    function starts(text, trigger, dual = false) {
+      if (text.startsWith(trigger)) return true;
+      if (!dual || text.length < trigger.length) return false;
+      return fold(text.slice(0, trigger.length)) === fold(trigger);
+    }
+    function example(trigger) {
+      const plain = fold(trigger);
+      if (plain !== trigger) return plain;
+      const zh = {
+        ".": "\u3002",
+        "[": "\u3010",
+        "]": "\u3011",
+        "<": "\u300A",
+        ">": "\u300B",
+        "-": "\u2014",
+        "^": "\u2026",
+        $: "\uFFE5",
+        '"': "\u201C",
+        "'": "\u2018"
+      };
+      return plain.replace(
+        /[!-~]/g,
+        (c) => zh[c] ?? String.fromCharCode(c.charCodeAt(0) + 65248)
+      );
+    }
+    function collision(list, dual) {
+      const seen = /* @__PURE__ */ new Map();
+      for (const value of list) {
+        if (!value) continue;
+        const key = fold(value, !!dual);
+        if (seen.has(key)) return [seen.get(key), value];
+        seen.set(key, value);
+      }
+    }
+    module2.exports = { fold, starts, example, collision };
+  }
+});
+
+// src/features.js
+var require_features = __commonJS({
+  "src/features.js"(exports2, module2) {
+    var { fold } = require_triggers();
+    var names = ["custom", "local", "multi"];
+    function enabled2(s, feature) {
+      return s.advanced !== false && s.modules?.[feature] !== false;
+    }
+    function toggleModule(s, key, on) {
+      const modules = Object.fromEntries(
+        names.map((k) => [k, k === key ? on : enabled2(s, k)])
+      );
+      return { ...s, modules, advanced: names.some((k) => modules[k]) };
+    }
+    var guides = {
+      custom: "rank",
+      local: "local",
+      multi: "routes",
+      showBind: "slots",
+      allowPreview: "reader",
+      manualZoom: "zoom"
+    };
+    function guideFor(next, key, on) {
+      const lesson = guides[key], p = next.progress;
+      if (!lesson || p.guides?.[key] || p.offered?.[key] || p.done.includes(lesson) || p.steps[lesson] != null)
+        return;
+      next.progress = { ...p, guides: { ...p.guides, [key]: true } };
+      return on ? lesson : void 0;
+    }
+    function derived(base) {
+      return {
+        browseTrigger: base ? base + Array.from(base).at(-1) : "",
+        hereTrigger: base ? base + "." : "",
+        locationTrigger: base ? base + "@" : ""
+      };
+    }
+    function changeBase(s, base) {
+      const next = { ...s, trigger: base }, old = derived(s.trigger), fresh = derived(base);
+      if (base && s.trigger) {
+        for (const key of Object.keys(old))
+          if (s[key] === old[key]) next[key] = fresh[key];
+      }
+      return next;
+    }
+    function migrateRoutes(s, saved) {
+      const auto = derived(s.trigger);
+      const legacyTagged = saved.schema === void 0 && saved.advanced === void 0 && saved.modules === void 0 && saved.quickOnly === void 0 && !s.advanced && typeof saved.sourceTag === "string" && !!saved.sourceTag.trim();
+      s.quickOnly = saved.quickOnly ?? !legacyTagged;
+      s.showBind = saved.showBind === true;
+      s.allowPreview = saved.allowPreview === true;
+      s.manualZoom = saved.manualZoom === true;
+      s.modules = Object.fromEntries(
+        names.map((k) => [k, saved.modules?.[k] ?? s.advanced])
+      );
+      if (legacyTagged) {
+        s.modules.multi = true;
+        s.advanced = true;
+      }
+      s.advanced = s.advanced && names.some((k) => s.modules[k]);
+      s.showHints = saved.showHints ?? true;
+      s.vaultTrigger = saved.vaultTrigger ?? "";
+      const legacyDefault = !saved.lastVersion || /^1\.3\.0-(?:alpha|beta)\./.test(saved.lastVersion);
+      if (legacyDefault && (s.vaultTrigger === "//?" || s.trigger && s.vaultTrigger === s.trigger + "?") && saved.progress?.choices?.vaultTrigger !== "applied")
+        s.vaultTrigger = "";
+      const retired = saved.lastVersion === "1.3.0-beta.9" && !saved.locationTrigger;
+      const existing = [
+        s.trigger,
+        s.browseTrigger,
+        s.localTrigger,
+        s.vaultTrigger,
+        saved.locationTrigger,
+        saved.hereTrigger,
+        ...Array.isArray(s.profiles) ? s.profiles.map((p) => p?.trigger) : []
+      ];
+      for (const name of ["locationTrigger", "hereTrigger"]) {
+        const key = auto[name];
+        const free = key && !existing.some(
+          (v) => typeof v === "string" && v && fold(v, s.dualTriggers) === fold(key, s.dualTriggers)
+        );
+        s[name] = saved[name] === void 0 || name === "locationTrigger" && retired ? free ? key : "" : saved[name];
+      }
+    }
+    module2.exports = {
+      enabled: enabled2,
+      names,
+      toggleModule,
+      guideFor,
+      derived,
+      changeBase,
+      migrateRoutes
+    };
+  }
+});
+
+// src/keyboard.js
+var require_keyboard = __commonJS({
+  "src/keyboard.js"(exports2, module2) {
+    var active = /* @__PURE__ */ new WeakSet();
+    var watched = /* @__PURE__ */ new WeakSet();
+    function trackIME(el) {
+      if (watched.has(el)) return;
+      watched.add(el);
+      const end = () => active.delete(el);
+      el.addEventListener("compositionstart", () => active.add(el), true);
+      el.addEventListener("compositionend", end, true);
+      el.addEventListener("blur", end, true);
+    }
+    function imeKey(e) {
+      return !!e && (active.has(e.currentTarget) || active.has(e.target) || e.isComposing || e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified" || e.key === "Dead");
+    }
+    function editorComposing(menu) {
+      return menu.compositionActive || menu.view.composing && !(menu.orphanedPreedit && menu.view.compositionStarted);
+    }
+    function composing(menu, event = menu.win?.event) {
+      return editorComposing(menu) || active.has(menu.pickTarget) || event?.type === "keydown" && imeKey(event);
+    }
+    function context(menu) {
+      if (menu.sourceInput) return "source";
+      if (menu.detail) return "detail";
+      if (menu.deleteAction) return "action";
+      return menu.from == null ? "editor" : "results";
+    }
+    function formFocused(menu) {
+      const el = menu?.view.dom?.ownerDocument?.activeElement;
+      return !el?.closest?.(".prompt") && !!el?.closest?.("input,textarea,select,.modal");
+    }
+    function available(menu) {
+      if (!menu?.popup?.isConnected || menu.from == null || !menu.focused || menu.destroyed || menu.deleteAction || menu.deleting || menu.saving || composing(menu))
+        return false;
+      const { selection, readOnly } = menu.view.state;
+      return !readOnly && selection.main.empty && selection.ranges.length === 1;
+    }
+    var rowActions = {
+      edit: ["\u7F16\u8F91\u5F53\u524D\u7D20\u6750\u6216\u5206\u7EC4", "Edit current snippet or group"],
+      bind: ["\u4E3A\u5F53\u524D\u7D20\u6750\u7ED1\u952E", "Bind a key to current snippet"]
+    };
+    function resultActions(plugin, row, profile) {
+      const list = [];
+      const preview = row.type === "entry" && plugin.settings.allowPreview;
+      if (row.origins?.size > 1) return preview ? ["expand", "origin"] : ["origin"];
+      const editable = plugin.canDelete?.(row) || row.type === "heading" && row.heading && plugin.writable?.(row.source);
+      if (editable) list.push("edit");
+      if (preview) list.push("expand");
+      if (editable) list.push("delete");
+      if (row.entry?.localId && plugin.canPromote?.(row) !== false)
+        list.push("promote");
+      if (plugin.settings.showBind && require_features().enabled(plugin.settings, "custom") && !plugin.modal && row.type === "entry" && row.entry?.key && !row.entry.localId && !row.origins && profile.sort !== "fixed")
+        list.push("bind");
+      return list;
+    }
+    function cycle(items, current, back) {
+      const i = items.indexOf(current);
+      return items[(i + items.length + (back ? -1 : 1)) % items.length];
+    }
+    function rowCommand(menu, action, checking) {
+      if (!available(menu) || context(menu) !== "results" || menu.locating || !Object.hasOwn(rowActions, action))
+        return false;
+      const row = menu.rows[menu.selected];
+      if (!row || row.origins?.size > 1) return false;
+      const button = menu.items?.children[menu.selected - menu.firstRendered]?.querySelector('button[data-action="' + action + '"]');
+      if (!button || button.disabled || button.hidden) return false;
+      if (!checking && !menu.win?.event?.repeat) void menu.runAction(row, action);
+      return true;
+    }
+    function registerRowActions(plugin, t2) {
+      for (const [action, labels] of Object.entries(rowActions))
+        plugin.addCommand({
+          id: "candidate-" + action,
+          name: t2("\u5019\u9009 \xB7 ", "Result \xB7 ") + t2(...labels),
+          checkCallback: (checking) => rowCommand(plugin.currentMenu(false), action, checking)
+        });
+    }
+    var zoomKeys = ["smaller", "larger", "reset"];
+    function allowed(settings, key) {
+      return settings?.allowPreview === true && (!zoomKeys.includes(key) || settings.manualZoom === true);
+    }
+    module2.exports = {
+      allowed,
+      resultActions,
+      cycle,
+      formFocused,
+      trackIME,
+      imeKey,
+      editorComposing,
+      composing,
+      context,
+      available,
+      rowActions,
+      rowCommand,
+      registerRowActions
+    };
+  }
+});
+
 // src/language.js
 var require_language = __commonJS({
   "src/language.js"(exports2, module2) {
@@ -790,6 +1050,7 @@ var require_focus_field = __commonJS({
 // src/edit-modal.js
 var require_edit_modal = __commonJS({
   "src/edit-modal.js"(exports2, module2) {
+    var { imeKey, trackIME } = require_keyboard();
     var {
       Modal,
       Notice: Notice2,
@@ -944,8 +1205,9 @@ var require_edit_modal = __commonJS({
           capture ? t2("\u6536\u5F55", "Save selection") : t2("\u4FDD\u5B58", "Save"),
           save
         );
+        trackIME(this.contentEl);
         this.contentEl.addEventListener("keydown", (e) => {
-          if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.shiftKey)
+          if (e.key !== "Enter" || e.defaultPrevented || imeKey(e) || e.repeat || e.shiftKey)
             return;
           if (e.ctrlKey || e.metaKey || e.target.tagName === "INPUT" || capture && e.target === focus && focus.value === original) {
             e.preventDefault();
@@ -1028,147 +1290,6 @@ var require_edit_modal = __commonJS({
       }
     };
     module2.exports = { EditSnippetModal: EditSnippetModal2, DeleteHeadingModal };
-  }
-});
-
-// src/triggers.js
-var require_triggers = __commonJS({
-  "src/triggers.js"(exports2, module2) {
-    var marks = /* @__PURE__ */ new Map([
-      ["\u3002", "."],
-      ["\u3001", "/"],
-      ["\u3010", "["],
-      ["\u3011", "]"],
-      ["\u300A", "<"],
-      ["\u300B", ">"],
-      ["\u201C", '"'],
-      ["\u201D", '"'],
-      ["\u2018", "'"],
-      ["\u2019", "'"],
-      ["\u2014", "-"],
-      ["\u2026", "^"],
-      ["\uFFE5", "$"],
-      ["\xA5", "$"],
-      ["\xB7", "`"],
-      ["\uFF5E", "~"]
-    ]);
-    function fold(value, dual = true) {
-      if (!dual) return value;
-      return value.replace(
-        /[\uFF01-\uFF5E。、【】《》“”‘’—…¥·￥]/g,
-        (c) => marks.get(c) ?? String.fromCharCode(c.charCodeAt(0) - 65248)
-      );
-    }
-    function starts(text, trigger, dual = false) {
-      if (text.startsWith(trigger)) return true;
-      if (!dual || text.length < trigger.length) return false;
-      return fold(text.slice(0, trigger.length)) === fold(trigger);
-    }
-    function example(trigger) {
-      const plain = fold(trigger);
-      if (plain !== trigger) return plain;
-      const zh = {
-        ".": "\u3002",
-        "[": "\u3010",
-        "]": "\u3011",
-        "<": "\u300A",
-        ">": "\u300B",
-        "-": "\u2014",
-        "^": "\u2026",
-        $: "\uFFE5",
-        '"': "\u201C",
-        "'": "\u2018"
-      };
-      return plain.replace(
-        /[!-~]/g,
-        (c) => zh[c] ?? String.fromCharCode(c.charCodeAt(0) + 65248)
-      );
-    }
-    function collision(list, dual) {
-      const seen = /* @__PURE__ */ new Map();
-      for (const value of list) {
-        if (!value) continue;
-        const key = fold(value, !!dual);
-        if (seen.has(key)) return [seen.get(key), value];
-        seen.set(key, value);
-      }
-    }
-    module2.exports = { fold, starts, example, collision };
-  }
-});
-
-// src/features.js
-var require_features = __commonJS({
-  "src/features.js"(exports2, module2) {
-    var { fold } = require_triggers();
-    var names = ["custom", "local", "multi"];
-    function enabled2(s, feature) {
-      return s.advanced !== false && s.modules?.[feature] !== false;
-    }
-    function toggleModule(s, key, on) {
-      const modules = Object.fromEntries(
-        names.map((k) => [k, k === key ? on : enabled2(s, k)])
-      );
-      return { ...s, modules, advanced: names.some((k) => modules[k]) };
-    }
-    function derived(base) {
-      return {
-        browseTrigger: base ? base + Array.from(base).at(-1) : "",
-        hereTrigger: base ? base + "." : "",
-        locationTrigger: base ? base + "@" : ""
-      };
-    }
-    function changeBase(s, base) {
-      const next = { ...s, trigger: base }, old = derived(s.trigger), fresh = derived(base);
-      if (base && s.trigger) {
-        for (const key of Object.keys(old))
-          if (s[key] === old[key]) next[key] = fresh[key];
-      }
-      return next;
-    }
-    function migrateRoutes(s, saved) {
-      const auto = derived(s.trigger);
-      const legacyTagged = saved.schema === void 0 && saved.advanced === void 0 && saved.modules === void 0 && saved.quickOnly === void 0 && !s.advanced && typeof saved.sourceTag === "string" && !!saved.sourceTag.trim();
-      s.quickOnly = saved.quickOnly ?? !legacyTagged;
-      s.showBind = saved.showBind === true;
-      s.modules = Object.fromEntries(
-        names.map((k) => [k, saved.modules?.[k] ?? s.advanced])
-      );
-      if (legacyTagged) {
-        s.modules.multi = true;
-        s.advanced = true;
-      }
-      s.advanced = s.advanced && names.some((k) => s.modules[k]);
-      s.showHints = saved.showHints ?? true;
-      s.vaultTrigger = saved.vaultTrigger ?? "";
-      if ((s.vaultTrigger === "//?" || s.trigger && s.vaultTrigger === s.trigger + "?") && saved.progress?.choices?.vaultTrigger !== "applied")
-        s.vaultTrigger = "";
-      const retired = saved.lastVersion === "1.3.0-beta.9" && !saved.locationTrigger;
-      const existing = [
-        s.trigger,
-        s.browseTrigger,
-        s.localTrigger,
-        s.vaultTrigger,
-        saved.locationTrigger,
-        saved.hereTrigger,
-        ...Array.isArray(s.profiles) ? s.profiles.map((p) => p?.trigger) : []
-      ];
-      for (const name of ["locationTrigger", "hereTrigger"]) {
-        const key = auto[name];
-        const free = key && !existing.some(
-          (v) => typeof v === "string" && v && fold(v, s.dualTriggers) === fold(key, s.dualTriggers)
-        );
-        s[name] = saved[name] === void 0 || name === "locationTrigger" && retired ? free ? key : "" : saved[name];
-      }
-    }
-    module2.exports = {
-      enabled: enabled2,
-      names,
-      toggleModule,
-      derived,
-      changeBase,
-      migrateRoutes
-    };
   }
 });
 
@@ -1398,9 +1519,11 @@ var require_profiles = __commonJS({
       for (const p of [s.primary, s.browser, ...s.profiles || []].filter(
         Boolean
       )) {
-        if (p.file && next != null && p.file !== change(p.file)) {
-          p.file = change(p.file);
-          changed = true;
+        for (const target of profileTargets(p)) {
+          if (target.file && next != null && target.file !== change(target.file)) {
+            target.file = change(target.file);
+            changed = true;
+          }
         }
         if (p.slots)
           p.slots = p.slots.map((k) => {
@@ -1411,16 +1534,33 @@ var require_profiles = __commonJS({
       }
       return changed;
     }
+    function profileTargets(p) {
+      return Array.isArray(p.extraScopes) ? [p, ...p.extraScopes] : [p];
+    }
     function sourceIndex(index, local, p, s) {
       const file = p.source === "default" ? s.source : p.file;
       if (p.source === "local")
         return { entries: local, headings: [], shortcuts: [] };
       if (p.source === "all" || !p.source)
         return local.length ? { ...index, entries: [...local, ...index.entries] } : index;
-      if (p.source === "group" && !p.group)
-        return { entries: [], headings: [], shortcuts: [] };
-      const group = p.source === "group" ? p.group?.split("/").map((x) => x.trim()).filter(Boolean) : [];
-      const accept = (e) => e.source.path === file && (!group.length || scopeKey(e.path.slice(0, group.length)) === scopeKey(group));
+      const targets = /* @__PURE__ */ new Map();
+      for (const target of p.source === "default" ? [{ file }] : profileTargets(p)) {
+        if (!target.file) continue;
+        const parts = p.source === "group" ? target.group?.split("/").map((x) => x.trim()).filter(Boolean) : [];
+        if (p.source === "group" && !parts?.length) continue;
+        if (!targets.has(target.file)) targets.set(target.file, /* @__PURE__ */ new Map());
+        const depths = targets.get(target.file);
+        if (!depths.has(parts.length)) depths.set(parts.length, /* @__PURE__ */ new Set());
+        depths.get(parts.length).add(scopeKey(parts));
+      }
+      const accept = (e) => {
+        const depths = targets.get(e.source.path);
+        if (!depths) return false;
+        for (const [depth, paths] of depths)
+          if (!depth || e.path.length >= depth && paths.has(scopeKey(e.path.slice(0, depth))))
+            return true;
+        return false;
+      };
       return {
         entries: index.entries.filter(accept),
         headings: index.headings.filter(accept),
@@ -1471,7 +1611,7 @@ var require_profiles = __commonJS({
       const local = !lib || !enabled2(s, "local") ? [] : localEntries(lib, path);
       if (lib && enabled2(s, "local") && !(p.route && p.id === "nsHere") && owner?.canvas && owner.note?.path && owner.note.path !== path)
         local.push(...localEntries(lib, owner.note.path));
-      if (!within && ["default", "group", "file"].includes(p.source)) {
+      if (!within && !p.extraScopes?.length && ["default", "group", "file"].includes(p.source)) {
         const file = plugin.app?.vault?.getFileByPath?.(
           p.source === "default" ? s.source : p.file
         );
@@ -1544,8 +1684,805 @@ var require_profiles = __commonJS({
       relocate: relocate2,
       forget: forget2,
       sourceIndex,
+      profileTargets,
       rankRows,
       findRows
+    };
+  }
+});
+
+// src/preview.js
+var require_preview = __commonJS({
+  "src/preview.js"(exports2, module2) {
+    function markMatch(target, query) {
+      const needle = query?.trim().toLowerCase();
+      if (!needle || needle.length > 100) return;
+      const doc = target.ownerDocument;
+      const walker = doc.createTreeWalker(
+        target,
+        doc.defaultView.NodeFilter.SHOW_TEXT
+      );
+      for (let n = 0; n < 80 && walker.nextNode(); n++) {
+        const node = walker.currentNode;
+        if (node.parentElement.closest(
+          "pre,code,.math,mjx-container,svg,mark,.internal-embed,script,style,button,textarea,[contenteditable=true]"
+        ))
+          continue;
+        const i = node.data.toLowerCase().indexOf(needle);
+        if (i < 0 || node.data.slice(i, i + needle.length).toLowerCase() !== needle)
+          continue;
+        const mark = doc.createElement("mark");
+        mark.className = "ns-hit";
+        const text = node.splitText(i);
+        text.splitText(needle.length);
+        text.replaceWith(mark);
+        mark.append(text);
+        break;
+      }
+    }
+    function fitScale(width, mathWidth, current) {
+      if (!width || !mathWidth) return current;
+      return Math.max(
+        50,
+        Math.min(100, Math.floor((width - 6) * current / mathWidth))
+      );
+    }
+    module2.exports = { markMatch, fitScale };
+  }
+});
+
+// src/conflicts.js
+var require_conflicts = __commonJS({
+  "src/conflicts.js"(exports2, module2) {
+    var { fold, starts } = require_triggers();
+    var fields = {
+      trigger: ["\u641C\u7D22\u7D20\u6750", "Search snippets"],
+      browseTrigger: ["\u6D4F\u89C8\u7D20\u6750\u5206\u7EC4", "Browse groups"],
+      hereTrigger: ["\u641C\u7D22\u4E34\u65F6\u7D20\u6750", "Local snippets"],
+      locationTrigger: ["\u6309\u8DEF\u5F84\u67E5\u627E\u7D20\u6750", "Find by path"],
+      vaultTrigger: ["\u641C\u7D22\u5168\u90E8\u6765\u6E90", "All sources"],
+      localTrigger: ["\u65E7\u7248\u4E34\u65F6\u6536\u5F55", "Legacy local capture"],
+      aliasSeparator: ["\u6536\u5F55\u522B\u540D\u5206\u9694\u7B26", "Alias separator"],
+      pagePrev: ["\u4E0A\u4E00\u9875", "Previous page"],
+      pageNext: ["\u4E0B\u4E00\u9875", "Next page"]
+    };
+    var actions = {
+      toggle: ["\u5207\u6362\u641C\u7D22\u4E0E\u9009\u62E9", "Switch mode"],
+      next: ["\u4E0B\u4E00\u6761", "Next"],
+      prev: ["\u4E0A\u4E00\u6761", "Previous"],
+      accept: ["\u786E\u8BA4", "Accept"],
+      edit: ["\u7F16\u8F91", "Edit"],
+      back: ["\u4E0A\u4E00\u7EA7", "Parent"],
+      open: ["\u8FDB\u5165\u5206\u7EC4", "Open group"],
+      direct: ["\u76F4\u9009\u952E", "Direct key"]
+    };
+    function triggerRows(s, external = false) {
+      const rows = Object.entries(fields).map(([key, name]) => ({
+        key,
+        name,
+        value: s[key] || "",
+        page: key.startsWith("page") || key === "aliasSeparator",
+        external
+      }));
+      for (const p of s.profiles || []) {
+        if (external && p.enabled === false) continue;
+        rows.push({
+          key: "profile:" + p.id,
+          name: ["\u81EA\u5B9A\u4E49\u641C\u7D22 \xB7 " + p.name, "Custom search \xB7 " + p.name],
+          value: p.trigger || "",
+          external
+        });
+      }
+      return rows;
+    }
+    function triggerPairs(s, other) {
+      const pairs = [], seen = /* @__PURE__ */ new Map(), local = triggerRows(s).filter((r) => r.value);
+      for (const row of local) {
+        const code = (row.page ? "P" : "T") + fold(row.value, !!s.dualTriggers);
+        if (seen.has(code)) pairs.push([seen.get(code), row]);
+        else seen.set(code, row);
+      }
+      if (other && s.characterTriggers && other.characterTriggers !== false) {
+        const dual = s.dualTriggers || other.dualTriggers;
+        for (const b of triggerRows(other, true)) {
+          if (b.page || !b.value) continue;
+          for (const a of local)
+            if (!a.page && (starts(a.value, b.value, dual) || starts(b.value, a.value, dual)))
+              pairs.push([a, b]);
+        }
+      }
+      return pairs;
+    }
+    function keyGroups(keys) {
+      const byKey = /* @__PURE__ */ new Map();
+      for (const [field, value] of Object.entries(keys)) {
+        if (!value || !actions[field]) continue;
+        const list = field === "direct" ? Array.from(value) : [value];
+        list.forEach((key, index) => {
+          const id = key.toLowerCase();
+          if (!byKey.has(id)) byKey.set(id, []);
+          byKey.get(id).push({ field, index, key });
+        });
+      }
+      return [...byKey.values()].filter((group) => group.length > 1);
+    }
+    function keyCaption(row, t2) {
+      return t2(...actions[row.field]) + (row.field === "direct" ? " #" + (row.index + 1) : "");
+    }
+    function keyMessage(keys, t2) {
+      return keyGroups(keys).map((g) => g[0].key + " \xB7 " + g.map((r) => keyCaption(r, t2)).join(" \u2194 ")).join(" / ");
+    }
+    function pageOwners(s, value, t2) {
+      if (!value) return [];
+      const { enabled: enabled2 } = require_features(), { profiles: profiles2, keysFor } = require_profiles();
+      const norm = (x) => fold(x || "", s.dualTriggers);
+      const out = [];
+      const routes = profiles2(s);
+      if (s.characterTriggers) {
+        const active = new Set(routes.map((p) => p.trigger));
+        if (enabled2(s, "local")) active.add(s.localTrigger);
+        for (const row of triggerRows(s)) {
+          if (row.page || !row.value || !active.has(row.value)) continue;
+          if (routes.some(
+            (p) => p.trigger && norm(row.value).startsWith(norm(p.trigger + value))
+          ))
+            out.push(t2(...row.name) + "\u300C" + row.value + "\u300D");
+        }
+      }
+      if (enabled2(s, "custom")) {
+        const labels = new Map(triggerRows(s).map((r) => [r.key, t2(...r.name)]));
+        for (const p of routes) {
+          if (p.sort === "fixed") continue;
+          const keys = keysFor(s, p);
+          for (const [field, key] of Object.entries(keys)) {
+            if (!actions[field] || !key) continue;
+            const index = (field === "direct" ? Array.from(key) : [key]).findIndex(
+              (k) => norm(k).toLowerCase() === norm(value).toLowerCase()
+            );
+            if (index < 0) continue;
+            const owner = p.keys ? p.name || labels.get(p.id === "search" ? "trigger" : "browseTrigger") : t2("\u901A\u7528\u9009\u62E9\u6309\u952E", "Selection keys");
+            out.push(owner + " \xB7 " + keyCaption({ field, index }, t2));
+          }
+        }
+      }
+      return [...new Set(out)];
+    }
+    function localOwners(s, layer, key, shift, t2) {
+      if (layer === "fields") return [];
+      if (layer === "results" && key === "ARROWRIGHT" && !shift)
+        return [t2("\u6253\u5F00\u5019\u9009\u64CD\u4F5C\u6216\u8FDB\u5165\u4E0B\u4E00\u7EA7", "Open actions or enter a group")];
+      if (key === "SPACE") {
+        if (shift || s.confirmKey === "enter")
+          return layer === "detail" ? [] : [t2("\u8F93\u5165\u5B57\u9762\u7A7A\u683C", "Type a space")];
+        return [t2("\u7A7A\u683C\u786E\u8BA4\u5019\u9009", "Space accepts the result")];
+      }
+      if (key === "ENTER" && s.confirmKey !== "space")
+        return [t2("\u56DE\u8F66\u786E\u8BA4", "Enter to accept")];
+      if ([
+        "ESCAPE",
+        "ESC",
+        "PAGEUP",
+        "PAGEDOWN",
+        "ARROWUP",
+        "ARROWDOWN",
+        "ARROWLEFT",
+        "ARROWRIGHT"
+      ].includes(key))
+        return [t2("\u5F53\u524D\u5C42\u5BFC\u822A\u6216\u8FD4\u56DE", "Navigation or back")];
+      if (layer === "detail") return [];
+      const owners = pageOwners(s, key, t2);
+      if (s.paging && [s.pageNext, s.pagePrev].some((k) => k && k.toUpperCase() === key))
+        owners.push(t2("\u5019\u9009\u7FFB\u9875", "Result paging"));
+      return owners;
+    }
+    module2.exports = {
+      localOwners,
+      pageOwners,
+      triggerRows,
+      triggerPairs,
+      keyGroups,
+      keyCaption,
+      keyMessage
+    };
+  }
+});
+
+// src/hotkeys.js
+var require_hotkeys = __commonJS({
+  "src/hotkeys.js"(exports2, module2) {
+    function readBindings(app, command) {
+      const h = app.hotkeyManager;
+      if (typeof h?.getHotkeys !== "function") return null;
+      try {
+        const keys = h.getHotkeys(command) ?? h.getDefaultHotkeys?.(command) ?? [];
+        return Array.isArray(keys) ? keys : null;
+      } catch {
+        return null;
+      }
+    }
+    function label(binding, mac = false) {
+      const mods = {
+        Mod: mac ? "\u2318" : "Ctrl",
+        Ctrl: mac ? "\u2303" : "Ctrl",
+        Meta: mac ? "\u2318" : "Meta",
+        Alt: mac ? "\u2325" : "Alt",
+        Shift: mac ? "\u21E7" : "Shift"
+      };
+      const key = binding.key || binding.code || "";
+      const main = key === " " ? "Space" : key.length === 1 ? key.toUpperCase() : key.replace(/^(?:Key(?=[A-Z]$)|Digit(?=\d$))/, "");
+      return [...(binding.modifiers || []).map((m) => mods[m] || m), main].filter(Boolean).join(mac ? "" : " + ");
+    }
+    function describeShortcut(plugin, id, mac = false) {
+      const command = plugin.manifest.id + ":" + id;
+      const captions = readBindings(plugin.app, command)?.map((k) => label(k, mac)) || [];
+      return { command, captions };
+    }
+    function openHotkeys(plugin, command, filter) {
+      const { setting, commands } = plugin.app;
+      if (!setting?.openTabById) return false;
+      const name = filter || commands?.commands?.[command]?.name || plugin.manifest.name;
+      const target = setting.openTabById("hotkeys") || setting.settingTabs?.find((tab) => tab.id === "hotkeys");
+      if (!target?.setQuery) return false;
+      target.setQuery(name);
+      target.searchComponent?.setValue?.(name);
+      return true;
+    }
+    function scope(id, prefix) {
+      if (!id.startsWith(prefix)) return;
+      const command = id.slice(prefix.length);
+      if (command.startsWith("candidate-") || command === "preview-expand")
+        return "results";
+      if (command.startsWith("preview-")) return "detail";
+      if (["next-field", "previous-field"].includes(command)) return "fields";
+      if (["search-snippets", "browse-snippet-headings"].includes(command) || command.startsWith("profile-"))
+        return "entry";
+    }
+    function overlaps(a, b) {
+      return !a || !b || a === b || [a, b].includes("entry") && ![a, b].includes("detail");
+    }
+    function commandConflicts(plugin, mac = false, t2 = (zh) => zh, nativeOnly = []) {
+      const prefix = plugin.manifest.id + ":", groups = /* @__PURE__ */ new Map();
+      for (const [id, c] of Object.entries(plugin.app.commands?.commands || {})) {
+        for (const binding of readBindings(plugin.app, id) || []) {
+          if (!binding?.key && !binding?.code) continue;
+          if (id.startsWith(prefix + "preview-") && plugin.settings && !require_keyboard().allowed(
+            plugin.settings,
+            id.slice((prefix + "preview-").length)
+          ))
+            continue;
+          if (id === prefix + "candidate-bind" && plugin.settings && (!plugin.settings.showBind || !require_features().enabled(plugin.settings, "custom")))
+            continue;
+          const key = label({ ...binding, modifiers: [] }, mac).toUpperCase();
+          const mods = [
+            ...new Set(
+              (binding.modifiers || []).map(
+                (m) => m === "Mod" ? mac ? "Meta" : "Ctrl" : m
+              )
+            )
+          ].sort();
+          const code = JSON.stringify([mods, key]);
+          if (!groups.has(code))
+            groups.set(code, {
+              label: label(binding, mac),
+              commands: [],
+              owners: []
+            });
+          const group = groups.get(code);
+          const layer = scope(id, prefix);
+          if (layer && plugin.settings && (!mods.length || mods.length === 1 && mods[0] === "Shift" && key === "SPACE")) {
+            for (const name of require_conflicts().localOwners(
+              plugin.settings,
+              layer,
+              key,
+              !!mods.length,
+              t2
+            ))
+              if (!group.owners.includes(name)) group.owners.push(name);
+          }
+          if (!group.commands.some((x) => x.id === id))
+            group.commands.push({ id, name: c.name || id });
+        }
+      }
+      return [...groups.values()].filter((g) => {
+        if (g.owners.length) return true;
+        if (g.commands.length < 2 || !g.commands.some((c) => c.id.startsWith(prefix)))
+          return false;
+        if (g.commands.some(
+          (c, i) => g.commands.slice(i + 1).some(
+            (other) => overlaps(scope(c.id, prefix), scope(other.id, prefix))
+          )
+        ))
+          return true;
+        nativeOnly.push(g);
+        return false;
+      });
+    }
+    function showHotkeyConflicts(plugin, el) {
+      const { Platform: Platform2, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
+      const nativeOnly = [];
+      const groups = commandConflicts(
+        plugin,
+        Platform2?.isMacOS || Platform2?.isIosApp,
+        t2,
+        nativeOnly
+      );
+      for (const [items, title] of [
+        [groups, t2("\u5FEB\u6377\u952E\u51B2\u7A81", "Hotkey conflicts")],
+        [
+          nativeOnly,
+          t2(
+            "\u539F\u751F\u91CD\u590D\u7ED1\u5B9A \xB7 \u4E0D\u540C\u754C\u9762\u7684\u547D\u4EE4\u5171\u7528\u4E00\u4E2A\u5FEB\u6377\u952E\uFF0CObsidian \u53EF\u80FD\u53EA\u54CD\u5E94\u7B2C\u4E00\u9879\u3002\u5EFA\u8BAE\u5206\u5F00\u8BBE\u7F6E\u3002",
+            "Duplicate native hotkeys \xB7 Even across views, Obsidian may run only the first command. Assign different keys."
+          )
+        ]
+      ]) {
+        if (!items.length) continue;
+        const panel = el.createDiv({ cls: "ns-hotkey-conflicts" });
+        panel.createEl("strong", {
+          text: title + (items === groups ? " \xB7 " + groups.length : "")
+        });
+        for (const group of items) {
+          const box = panel.createDiv();
+          box.createEl("kbd", { text: group.label });
+          for (const owner of group.owners) box.createSpan({ text: owner + " \xB7 " });
+          for (const c of group.commands) {
+            const b = box.createEl("button", {
+              text: c.name + " \u2197",
+              attr: { type: "button" }
+            });
+            b.onclick = () => {
+              try {
+                if (openHotkeys(plugin, c.id)) return;
+              } catch {
+              }
+              new Notice2(
+                t2("\u8BF7\u5728\u5FEB\u6377\u952E\u8BBE\u7F6E\u4E2D\u641C\u7D22 ", "Search in Hotkeys for ") + c.name
+              );
+            };
+          }
+        }
+      }
+    }
+    function shortcutText(plugin, id) {
+      const { Platform: Platform2 } = require("obsidian");
+      const { t: t2 } = require_language();
+      return describeShortcut(
+        plugin,
+        id,
+        Platform2?.isMacOS || Platform2?.isIosApp
+      ).captions.join(" / ") || t2("\u672A\u8BBE\u7F6E", "Unassigned");
+    }
+    function shortcutButton(plugin, setting, id) {
+      const { Platform: Platform2, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
+      const { command, captions } = describeShortcut(
+        plugin,
+        id,
+        Platform2?.isMacOS || Platform2?.isIosApp
+      );
+      const text = captions[0] || t2("\u672A\u8BBE\u7F6E", "Unassigned");
+      setting.settingEl.dataset.command = command;
+      setting.settingEl.addClass("ns-shortcut-line");
+      setting.addButton((b) => {
+        b.buttonEl.classList.add("ns-hotkey-link");
+        b.setButtonText(
+          text + (captions.length > 1 ? " +" + (captions.length - 1) : "") + " \u2197"
+        );
+        b.buttonEl.title = captions.join(" / ") || t2("\u5728 Obsidian \u5FEB\u6377\u952E\u8BBE\u7F6E\u4E2D\u4FEE\u6539", "Edit in Obsidian hotkeys");
+        b.buttonEl.setAttribute(
+          "aria-label",
+          (plugin.app.commands?.commands?.[command]?.name || id) + " \xB7 " + b.buttonEl.title
+        );
+        b.onClick(() => {
+          try {
+            if (openHotkeys(plugin, command)) return;
+          } catch {
+          }
+          new Notice2(
+            t2("\u8BF7\u5728\u8BBE\u7F6E \u2192 \u5FEB\u6377\u952E\u4E2D\u641C\u7D22 ", "In Settings \u2192 Hotkeys search for ") + plugin.manifest.name
+          );
+        });
+      });
+    }
+    function unusedBindings(plugin) {
+      const manager = plugin.app.hotkeyManager;
+      const keys = manager?.customKeys;
+      if (!keys || typeof keys !== "object") return [];
+      const prefix = plugin.manifest.id + ":profile-";
+      const known = new Set(plugin.settings.profiles.map((p) => p.id));
+      return Object.entries(keys).filter(([id, list]) => {
+        const key = id.slice(prefix.length);
+        return id.startsWith(prefix) && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key) && !known.has(key) && !plugin.app.commands?.commands?.[id] && Array.isArray(list) && list.length && list.every((b) => b && Array.isArray(b.modifiers));
+      }).map(([id, list]) => ({ id, snapshot: JSON.stringify(list), list }));
+    }
+    async function clearUnused(plugin, item) {
+      const h = plugin.app.hotkeyManager;
+      if (!unusedBindings(plugin).some(
+        (x) => x.id === item.id && x.snapshot === item.snapshot
+      ) || !["removeHotkeys", "setHotkeys", "save"].every(
+        (k) => typeof h[k] === "function"
+      ))
+        return false;
+      const old = JSON.parse(item.snapshot);
+      try {
+        h.removeHotkeys(item.id);
+        await h.save();
+        return !h.customKeys[item.id]?.length;
+      } catch (error) {
+        if (!h.customKeys[item.id]?.length) h.setHotkeys(item.id, old);
+        throw error;
+      }
+    }
+    function showUnused(tab, el) {
+      const { Setting, Platform: Platform2, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
+      const plugin = tab.plugin;
+      for (const item of unusedBindings(plugin)) {
+        let confirm = false;
+        const captions = item.list.map(
+          (k) => label(k, Platform2?.isMacOS || Platform2?.isIosApp)
+        );
+        new Setting(el).setName(t2("\u5931\u6548\u5FEB\u6377\u952E \xB7 ", "Unused hotkey \xB7 ") + captions.join(" / ")).setDesc(
+          t2(
+            "\u5BF9\u5E94\u7684\u81EA\u5B9A\u4E49\u65B9\u6848\u5DF2\u4E0D\u5B58\u5728\u3002\u4EC5\u6E05\u9664\u6B64\u65B9\u6848\u7684\u7ED1\u5B9A\u3002",
+            "This profile no longer exists. Clear only its bindings."
+          )
+        ).addButton(
+          (b) => b.setButtonText(t2("\u6E05\u7406", "Clear")).onClick(async () => {
+            if (!confirm) {
+              confirm = true;
+              b.setWarning().setButtonText(t2("\u786E\u8BA4\u6E05\u7406", "Confirm removal"));
+              return;
+            }
+            b.setDisabled(true);
+            try {
+              if (!await clearUnused(plugin, item))
+                new Notice2(
+                  t2(
+                    "\u914D\u7F6E\u5DF2\u53D8\u5316\u6216\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u6E05\u7406\u3002",
+                    "Settings changed or removal is unavailable."
+                  )
+                );
+            } catch {
+              new Notice2(t2("\u5FEB\u6377\u952E\u4FDD\u5B58\u5931\u8D25", "Could not save hotkeys"));
+            }
+            tab.display();
+          })
+        );
+      }
+    }
+    module2.exports = {
+      commandConflicts,
+      showHotkeyConflicts,
+      unusedBindings,
+      clearUnused,
+      showUnused,
+      shortcutButton,
+      shortcutText,
+      readBindings,
+      label,
+      describeShortcut,
+      openHotkeys
+    };
+  }
+});
+
+// src/detail.js
+var require_detail = __commonJS({
+  "src/detail.js"(exports2, module2) {
+    var { context, available, imeKey, cycle } = require_keyboard();
+    var { t: t2 } = require_language();
+    var { fitScale } = require_preview();
+    var { openHotkeys, shortcutText } = require_hotkeys();
+    var actions = {
+      expand: ["\u5C55\u5F00\u7D20\u6750", "Expand snippet"],
+      fit: ["\u516C\u5F0F\u9002\u5BBD", "Fit equation"],
+      source: ["\u5207\u6362\u6E90\u7801\u4E0E\u6E32\u67D3", "Toggle source"],
+      smaller: ["\u7F29\u5C0F", "Zoom out"],
+      larger: ["\u653E\u5927", "Zoom in"],
+      reset: ["\u91CD\u7F6E\u7F29\u653E", "Reset zoom"],
+      back: ["\u8FD4\u56DE\u4E0A\u4E00\u5C42", "Go back one level"]
+    };
+    var { allowed } = require_keyboard();
+    function modes(hasMath) {
+      return hasMath ? ["rendered", "source", "fit"] : ["rendered", "source"];
+    }
+    function previewTitle(menu, key) {
+      const plugin = menu.plugin?.modal?.hostPlugin ?? menu.plugin;
+      const name = t2(...actions[key]);
+      if (!plugin?.manifest || !plugin.app) return name;
+      return name + " \xB7 " + (key === "back" ? "Esc \xB7 " : "") + shortcutText(plugin, "preview-" + key);
+    }
+    function previewCommand(menu, key, checking) {
+      if (!available(menu) || !allowed(menu.plugin?.settings, key) || context(menu) !== (key === "expand" ? "results" : "detail") || menu.rows[menu.selected]?.type !== "entry")
+        return false;
+      if (key === "expand") {
+        if (menu.detail || !menu.items.querySelector('.is-selected [data-action="expand"]'))
+          return false;
+        if (!checking && !menu.win?.event?.repeat) toggleDetail(menu);
+        return true;
+      }
+      const button = menu.detail?.controls[key];
+      if (!button || !button.isConnected || button.hidden || button.disabled)
+        return false;
+      if (!checking && !menu.win?.event?.repeat) {
+        if (key === "source") menu.detail.flip();
+        else button.click();
+      }
+      return true;
+    }
+    function registerPreviews(plugin) {
+      for (const [key, labels] of Object.entries(actions))
+        plugin.addCommand({
+          id: "preview-" + key,
+          name: t2("\u9884\u89C8 \xB7 ", "Preview \xB7 ") + t2(...labels),
+          checkCallback: (checking) => previewCommand(plugin.currentMenu(false), key, checking)
+        });
+    }
+    function toggleDetail(menu, index = menu.selected) {
+      if (menu.detail) {
+        closeDetail(menu);
+        return;
+      }
+      const row = menu.rows[index];
+      if (!allowed(menu.plugin?.settings, "expand") || row?.type !== "entry" || menu.sourceInput)
+        return;
+      if (index !== menu.selected) menu.select(index);
+      const origin = menu.deleteAction;
+      menu.resetDelete();
+      const pop = menu.popup, item = menu.items.children[index - menu.firstRendered];
+      if (!item) return;
+      const preview = item.querySelector(".note-snippet-preview");
+      if (!preview) return;
+      void menu.renderPreview(preview);
+      const doc = pop.ownerDocument;
+      const add = (parent, tag, cls, text) => {
+        const node = doc.createElement(tag);
+        node.className = cls;
+        if (text != null) node.textContent = text;
+        parent.append(node);
+        return node;
+      };
+      const scroll = pop.scrollTop;
+      const bar = add(pop, "div", "ns-detail-bar");
+      bar.setAttribute("role", "group");
+      bar.setAttribute("aria-label", t2("\u7D20\u6750\u9884\u89C8", "Snippet preview"));
+      pop.prepend(bar);
+      const handlers = /* @__PURE__ */ new Map();
+      bar.onclick = (e) => {
+        e.stopPropagation();
+        const b = e.target.closest("button");
+        if (menu.detail === state && b && !b.disabled && !b.hidden)
+          handlers.get(b)?.();
+      };
+      const button = (text, key, run, parent = bar) => {
+        const title = actions[key] ? previewTitle(menu, key) : key;
+        const b = add(parent, "button", "", text);
+        if (actions[key]) state.controls[key] = b;
+        b.type = "button";
+        b.tabIndex = -1;
+        b.title = title;
+        b.setAttribute("aria-label", title);
+        handlers.set(b, run);
+        return b;
+      };
+      const raw = add(item, "pre", "ns-detail-code", row.body);
+      raw.hidden = true;
+      const meta = add(item, "div", "ns-detail-meta");
+      const path = row.entry.path?.join(" / ");
+      const paths = row.origins?.size > 1 ? [...row.origins] : [row.source.path];
+      const line = [row.entry.alias, path].filter(Boolean).join(" \xB7 ");
+      if (line) add(meta, "div", "ns-detail-label", line);
+      add(meta, "div", "ns-detail-path", paths.join("\n"));
+      const state = menu.detail = {
+        item,
+        origin,
+        mode: "rendered",
+        controls: {},
+        bar,
+        meta,
+        raw,
+        scroll,
+        left: preview.scrollLeft,
+        top: preview.scrollTop
+      };
+      pop.classList.add("ns-inspecting");
+      item.classList.add("ns-inspected");
+      preview.scrollTop = preview.scrollLeft = 0;
+      button(t2("\u2190 \u8FD4\u56DE", "\u2190 Back"), "back", () => closeDetail(menu));
+      const views = add(bar, "div", "ns-views");
+      views.setAttribute("role", "group");
+      views.setAttribute("aria-label", t2("Tab \u5207\u6362\u9884\u89C8\u6A21\u5F0F", "Tab switches views"));
+      add(views, "span", "ns-mode-hint", t2("Tab \u5207\u6362", "Tab to switch"));
+      const tabs = {};
+      const equations = () => preview.querySelectorAll("mjx-container[display] > :is(mjx-math,svg)");
+      let scale = 100, manual = 100, reset, minus, plus;
+      const resize = (value) => {
+        scale = Math.max(50, Math.min(200, value));
+        item.style.setProperty("--ns-zoom", String(scale / 100));
+        if (reset) {
+          reset.textContent = scale + "%";
+          reset.setAttribute("aria-label", reset.textContent + " \xB7 " + reset.title);
+          minus.disabled = scale <= 50;
+          plus.disabled = scale >= 200;
+        }
+      };
+      const mark = (mode) => {
+        state.mode = mode;
+        for (const [id, b] of Object.entries(tabs))
+          b.setAttribute("aria-pressed", String(id === mode));
+        raw.hidden = mode !== "source";
+        item.classList.toggle("ns-detail-raw", !raw.hidden);
+      };
+      function fit() {
+        if (!equations().length) return false;
+        mark("fit");
+        let width = 0;
+        for (const el of equations())
+          width = Math.max(width, el.getBoundingClientRect().width);
+        resize(fitScale(preview.clientWidth, width, scale));
+        preview.scrollLeft = 0;
+        for (const block of preview.querySelectorAll(".math-block"))
+          block.scrollLeft = 0;
+        return true;
+      }
+      function show(mode) {
+        if (mode === "fit") {
+          if (!fit()) return false;
+        } else {
+          mark(mode);
+          resize(manual);
+        }
+        pop.scrollTop = 0;
+        menu.position();
+        return true;
+      }
+      for (const [id, label] of [
+        ["rendered", t2("\u6E32\u67D3", "Rendered")],
+        ["source", t2("\u6E90\u7801", "Source")],
+        ["fit", t2("\u9002\u5BBD", "Fit")]
+      ]) {
+        const b = tabs[id] = button(
+          label,
+          id === "rendered" ? label : id,
+          () => show(id),
+          views
+        );
+        b.dataset.mode = id;
+        b.className = "ns-detail-mode";
+      }
+      mark("rendered");
+      state.cycle = (back) => show(cycle(modes(!tabs.fit.hidden), state.mode, back));
+      state.fit = () => show("fit");
+      state.flip = () => show(state.mode === "source" ? "rendered" : "source");
+      const sync = () => {
+        tabs.fit.hidden = !equations().length;
+        if (state.mode === "fit" && !fit()) show("rendered");
+      };
+      const Observer = doc.defaultView.MutationObserver;
+      if (Observer) {
+        state.observer = new Observer(sync);
+        state.observer.observe(preview, { childList: true, subtree: true });
+      }
+      sync();
+      const Resize = doc.defaultView.ResizeObserver;
+      if (Resize) {
+        let lastWidth = preview.clientWidth;
+        state.resizeObserver = new Resize(() => {
+          if (preview.clientWidth === lastWidth) return;
+          lastWidth = preview.clientWidth;
+          if (menu.detail === state && state.mode === "fit" && lastWidth) fit();
+        });
+        state.resizeObserver.observe(preview);
+      }
+      if (allowed(menu.plugin.settings, "reset")) {
+        const controls = add(bar, "div", "ns-detail-scale");
+        const zoom = (delta) => {
+          if (state.mode === "fit") mark("rendered");
+          resize(delta ? scale + delta : 100);
+          manual = scale;
+          menu.position();
+          state.zoomUsed = true;
+        };
+        minus = button("\u2212", "smaller", () => zoom(-10), controls);
+        reset = button("100%", "reset", () => zoom(0), controls);
+        reset.setAttribute("aria-live", "polite");
+        plus = button("+", "larger", () => zoom(10), controls);
+        state.zoom = zoom;
+      }
+      const plugin = menu.plugin;
+      if (plugin?.app?.setting?.openTabById && plugin.manifest) {
+        const link = button("", t2("\u8BBE\u7F6E\u9884\u89C8\u5FEB\u6377\u952E", "Set preview hotkeys"), () => {
+          const { Notice: Notice2 } = require("obsidian");
+          const label = plugin.manifest.name + t2(": \u9884\u89C8", ": Preview");
+          try {
+            plugin.app.setting.open();
+            if (openHotkeys(plugin, null, label)) return;
+          } catch {
+          }
+          new Notice2(t2("\u8BF7\u5728\u5FEB\u6377\u952E\u4E2D\u641C\u7D22 ", "Search Hotkeys for ") + label);
+        });
+        link.className = "ns-preview-hotkeys";
+        require("obsidian").setIcon(link, "keyboard");
+      }
+      button(t2("\u63D2\u5165", "Insert"), t2("\u63D2\u5165\u7D20\u6750", "Insert snippet"), () => {
+        if (menu.detail === state) void menu.accept();
+      }).className = "mod-cta";
+      pop.scrollTop = 0;
+      menu.position();
+    }
+    function closeDetail(menu, restore = true) {
+      const state = menu.detail;
+      if (!state) return;
+      menu.detail = null;
+      const { item, bar, meta, raw, scroll, left, top } = state;
+      state.observer?.disconnect();
+      state.resizeObserver?.disconnect();
+      bar.remove();
+      meta.remove();
+      raw.remove();
+      item.classList.remove("ns-inspected", "ns-detail-raw");
+      item.style.removeProperty("--ns-zoom");
+      menu.popup?.classList.remove("ns-inspecting");
+      if (restore && menu.popup) {
+        const preview = item.querySelector(".note-snippet-preview");
+        menu.position();
+        menu.popup.scrollTop = scroll;
+        if (state.origin?.button.isConnected && menu.rows[menu.selected] === state.origin.row) {
+          menu.selectAction(state.origin.row, state.origin.button);
+          menu.deleteAction.scroll = state.origin.scroll;
+        }
+        preview.scrollLeft = left;
+        preview.scrollTop = top;
+      }
+    }
+    function detailKey(menu, e) {
+      if (menu.from === null || menu.sourceInput || e.defaultPrevented || e.ctrlKey || e.metaKey || imeKey(e))
+        return false;
+      const state = menu.detail;
+      if (!state || e.altKey) return false;
+      const key = e.key.toLowerCase();
+      if (key === "tab") {
+        if (!e.repeat) state.cycle(e.shiftKey);
+        return true;
+      }
+      if (["arrowup", "arrowdown", "pageup", "pagedown"].includes(key)) {
+        const step = key.startsWith("page") ? Math.max(35, menu.popup.clientHeight - state.bar.offsetHeight - 16) : 40;
+        menu.popup.scrollTop += key.endsWith("down") ? step : -step;
+        return true;
+      }
+      if (key === "escape" || key === "arrowleft") {
+        if (!e.repeat) closeDetail(menu);
+        return true;
+      }
+      if (key === "enter" || key === " ") {
+        const mode = menu.plugin.settings.confirmKey;
+        const confirm = key === "enter" || !e.shiftKey && mode !== "enter";
+        if (confirm && !e.repeat) void menu.accept(e.key);
+        return true;
+      }
+      return key.length === 1 || [
+        "tab",
+        "arrowleft",
+        "arrowright",
+        "arrowup",
+        "arrowdown",
+        "backspace",
+        "delete",
+        "home",
+        "end",
+        "pageup",
+        "pagedown"
+      ].includes(key);
+    }
+    module2.exports = {
+      modes,
+      allowed,
+      toggleDetail,
+      closeDetail,
+      detailKey,
+      actions,
+      registerPreviews,
+      previewTitle,
+      previewCommand
     };
   }
 });
@@ -1553,6 +2490,7 @@ var require_profiles = __commonJS({
 // src/source-picker.js
 var require_source_picker = __commonJS({
   "src/source-picker.js"(exports2, module2) {
+    var { imeKey, trackIME } = require_keyboard();
     var { t: t2 } = require_language();
     var { searchKey } = require_format();
     function describe(file, cache) {
@@ -1626,16 +2564,16 @@ var require_source_picker = __commonJS({
       }
     }
     function choose(menu, path) {
+      const key = menu.resultKey;
       menu.sourceInput = null;
       menu.sourcePath = path;
       menu.view.focus();
-      menu.selected = 0;
       menu.resetDelete();
       if (menu.lastIndex !== menu.plugin.index || menu.query() !== menu.lastQuery) {
-        menu.refresh();
+        menu.refresh(menu.query() === menu.lastQuery ? key : void 0);
         return;
       }
-      menu.filterRows();
+      menu.filterRows(key);
       menu.draw();
       menu.position();
     }
@@ -1646,6 +2584,7 @@ var require_source_picker = __commonJS({
         [...menu.notes.values()].filter((file) => !only || only.has(file.path)),
         (file) => describe(file, menu.plugin.modal ? null : menu.plugin.app?.metadataCache)
       );
+      const previous = menu.deleteAction?.action, scroll = menu.popup.scrollTop;
       menu.releasePickFocus();
       menu.releasePreviews();
       menu.resetDelete();
@@ -1656,17 +2595,27 @@ var require_source_picker = __commonJS({
       const header = add(panel, "div", "ns-bar");
       const input = menu.sourceInput = add(header, "input", "ns-source-query");
       input.type = "search";
-      input.placeholder = t2("\u641C\u7D22\u7B14\u8BB0\u540D\u3001\u8DEF\u5F84\u6216\u522B\u540D", "Note name, path or alias");
+      input.setAttribute("autocapitalize", "off");
+      input.setAttribute("autocorrect", "off");
+      input.setAttribute("spellcheck", "false");
+      input.placeholder = only ? t2("\u9009\u62E9\u8981\u7F16\u8F91\u7684\u539F\u6587\u51FA\u5904", "Choose the original to edit") : t2("\u641C\u7D22\u7B14\u8BB0\u540D\u3001\u8DEF\u5F84\u6216\u522B\u540D", "Note name, path or alias");
       input.setAttribute("aria-label", input.placeholder);
       const back = () => {
         menu.sourceInput = null;
         menu.view.focus();
         menu.draw();
         menu.refresh();
+        if (menu.popup) menu.popup.scrollTop = scroll;
+        if (previous === "origin")
+          menu.selectAction(
+            menu.rows[menu.selected],
+            menu.items?.querySelector('.is-selected [data-action="origin"]')
+          );
       };
       button(header, t2("\u8FD4\u56DE", "Back"), back).title = "Esc \xB7 Alt+\u2191";
       const nav = add(panel, "div", "ns-source-nav");
-      button(nav, t2("\u5168\u90E8\u6765\u6E90", "All sources"), () => choose(menu, null)).title = "Ctrl/\u2318+Enter";
+      if (!only)
+        button(nav, t2("\u5168\u90E8\u6765\u6E90", "All sources"), () => choose(menu, null)).title = "Ctrl/\u2318+Enter";
       const status = add(nav, "small", "");
       const size = 24;
       let shown = notes, index = Math.max(
@@ -1724,15 +2673,16 @@ var require_source_picker = __commonJS({
         index = 0;
         render();
       };
+      trackIME(input);
       input.onkeydown = (e) => {
         e.stopPropagation();
-        if (e.isComposing || e.keyCode === 229) return;
+        if (e.defaultPrevented || imeKey(e)) return;
         if (e.key === "ArrowUp" && e.altKey) {
           e.preventDefault();
           back();
           return;
         }
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        if (!only && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           choose(menu, null);
           return;
@@ -1962,151 +2912,6 @@ var require_directory = __commonJS({
   }
 });
 
-// src/hotkeys.js
-var require_hotkeys = __commonJS({
-  "src/hotkeys.js"(exports2, module2) {
-    function readBindings(app, command) {
-      const h = app.hotkeyManager;
-      if (typeof h?.getHotkeys !== "function") return null;
-      try {
-        const keys = h.getHotkeys(command) ?? h.getDefaultHotkeys?.(command) ?? [];
-        return Array.isArray(keys) ? keys : null;
-      } catch {
-        return null;
-      }
-    }
-    function label(binding, mac = false) {
-      const mods = {
-        Mod: mac ? "\u2318" : "Ctrl",
-        Ctrl: mac ? "\u2303" : "Ctrl",
-        Meta: mac ? "\u2318" : "Meta",
-        Alt: mac ? "\u2325" : "Alt",
-        Shift: mac ? "\u21E7" : "Shift"
-      };
-      const key = binding.key || binding.code || "";
-      const main = key === " " ? "Space" : key.length === 1 ? key.toUpperCase() : key.replace(/^(?:Key(?=[A-Z]$)|Digit(?=\d$))/, "");
-      return [...(binding.modifiers || []).map((m) => mods[m] || m), main].filter(Boolean).join(mac ? "" : " + ");
-    }
-    function describeShortcut(plugin, id, mac = false) {
-      const command = plugin.manifest.id + ":" + id;
-      const captions = readBindings(plugin.app, command)?.map((k) => label(k, mac)) || [];
-      return { command, captions };
-    }
-    function openHotkeys(plugin, command) {
-      const { setting, commands } = plugin.app;
-      if (!setting?.openTabById) return false;
-      const name = commands?.commands?.[command]?.name || plugin.manifest.name;
-      const target = setting.openTabById("hotkeys") || setting.settingTabs?.find((tab) => tab.id === "hotkeys");
-      if (!target?.setQuery) return false;
-      target.setQuery(name);
-      target.searchComponent?.setValue?.(name);
-      return true;
-    }
-    function shortcutButton(plugin, setting, id) {
-      const { Platform, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
-      const { command, captions } = describeShortcut(
-        plugin,
-        id,
-        Platform?.isMacOS || Platform?.isIosApp
-      );
-      const text = captions[0] || t2("\u8BBE\u7F6E\u5FEB\u6377\u952E", "Set hotkey");
-      setting.settingEl.dataset.command = command;
-      setting.settingEl.addClass("ns-shortcut-line");
-      setting.addButton((b) => {
-        b.setButtonText(
-          text + (captions.length > 1 ? " +" + (captions.length - 1) : "") + " \u2197"
-        );
-        b.buttonEl.title = captions.join(" / ") || t2("\u5728 Obsidian \u5FEB\u6377\u952E\u8BBE\u7F6E\u4E2D\u4FEE\u6539", "Edit in Obsidian hotkeys");
-        b.onClick(() => {
-          try {
-            if (openHotkeys(plugin, command)) return;
-          } catch {
-          }
-          new Notice2(
-            t2("\u8BF7\u5728\u8BBE\u7F6E \u2192 \u5FEB\u6377\u952E\u4E2D\u641C\u7D22 ", "In Settings \u2192 Hotkeys search for ") + plugin.manifest.name
-          );
-        });
-      });
-    }
-    function unusedBindings(plugin) {
-      const manager = plugin.app.hotkeyManager;
-      const keys = manager?.customKeys;
-      if (!keys || typeof keys !== "object") return [];
-      const prefix = plugin.manifest.id + ":profile-";
-      const known = new Set(plugin.settings.profiles.map((p) => p.id));
-      return Object.entries(keys).filter(([id, list]) => {
-        const key = id.slice(prefix.length);
-        return id.startsWith(prefix) && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key) && !known.has(key) && !plugin.app.commands?.commands?.[id] && Array.isArray(list) && list.length && list.every((b) => b && Array.isArray(b.modifiers));
-      }).map(([id, list]) => ({ id, snapshot: JSON.stringify(list), list }));
-    }
-    async function clearUnused(plugin, item) {
-      const h = plugin.app.hotkeyManager;
-      if (!unusedBindings(plugin).some(
-        (x) => x.id === item.id && x.snapshot === item.snapshot
-      ) || !["removeHotkeys", "setHotkeys", "save"].every(
-        (k) => typeof h[k] === "function"
-      ))
-        return false;
-      const old = JSON.parse(item.snapshot);
-      try {
-        h.removeHotkeys(item.id);
-        await h.save();
-        return !h.customKeys[item.id]?.length;
-      } catch (error) {
-        if (!h.customKeys[item.id]?.length) h.setHotkeys(item.id, old);
-        throw error;
-      }
-    }
-    function showUnused(tab, el) {
-      const { Setting, Platform, Notice: Notice2 } = require("obsidian"), { t: t2 } = require_language();
-      const plugin = tab.plugin;
-      for (const item of unusedBindings(plugin)) {
-        let confirm = false;
-        const captions = item.list.map(
-          (k) => label(k, Platform?.isMacOS || Platform?.isIosApp)
-        );
-        new Setting(el).setName(t2("\u5931\u6548\u5FEB\u6377\u952E \xB7 ", "Unused hotkey \xB7 ") + captions.join(" / ")).setDesc(
-          t2(
-            "\u5BF9\u5E94\u7684\u81EA\u5B9A\u4E49\u65B9\u6848\u5DF2\u4E0D\u5B58\u5728\u3002\u4EC5\u6E05\u9664\u6B64\u65B9\u6848\u7684\u7ED1\u5B9A\u3002",
-            "This profile no longer exists. Clear only its bindings."
-          )
-        ).addButton(
-          (b) => b.setButtonText(t2("\u6E05\u7406", "Clear")).onClick(async () => {
-            if (!confirm) {
-              confirm = true;
-              b.setWarning().setButtonText(t2("\u786E\u8BA4\u6E05\u7406", "Confirm removal"));
-              return;
-            }
-            b.setDisabled(true);
-            try {
-              if (!await clearUnused(plugin, item))
-                new Notice2(
-                  t2(
-                    "\u914D\u7F6E\u5DF2\u53D8\u5316\u6216\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u6E05\u7406\u3002",
-                    "Settings changed or removal is unavailable."
-                  )
-                );
-            } catch {
-              new Notice2(t2("\u5FEB\u6377\u952E\u4FDD\u5B58\u5931\u8D25", "Could not save hotkeys"));
-            }
-            tab.display();
-          })
-        );
-      }
-    }
-    module2.exports = {
-      unusedBindings,
-      clearUnused,
-      showUnused,
-      shortcutButton,
-      readBindings,
-      label,
-      describeShortcut,
-      openHotkeys
-    };
-  }
-});
-
 // src/trail.js
 var require_trail = __commonJS({
   "src/trail.js"(exports2, module2) {
@@ -2117,11 +2922,17 @@ var require_trail = __commonJS({
       clear() {
         this.positions = [];
         this.i = 0;
+        this.exitStop = false;
+        this.end = null;
       }
       get active() {
         return this.positions.length > 0;
       }
+      get fieldCount() {
+        return this.positions.length - Number(this.exitStop);
+      }
       map(changes) {
+        if (this.end !== null) this.end = changes.mapPos(this.end, 1);
         this.positions = this.positions.map(
           (p, i) => changes.mapPos(p, i <= this.i ? -1 : 1)
         );
@@ -2129,19 +2940,25 @@ var require_trail = __commonJS({
       enter(start, length, stops) {
         if (!stops.length) return;
         const fields = stops.map((s) => start + s.pos);
+        if (!this.active || this.i === this.positions.length - 1) {
+          this.exitStop = fields.at(-1) !== start + length;
+          if (this.exitStop) fields.push(start + length);
+        }
         if (!this.active) {
-          if (fields.at(-1) !== start + length) fields.push(start + length);
+          this.end = start + length;
           this.positions = fields;
           this.i = 0;
         } else {
-          const atEnd = this.i === this.positions.length - 1;
-          if (atEnd && fields.at(-1) !== start + length)
-            fields.push(start + length);
           this.positions.splice(this.i, 1, ...fields);
         }
       }
-      move(back) {
+      move(back, finishAtLast = false) {
         const next = this.i + (back ? -1 : 1);
+        if (!back && finishAtLast && this.active && next >= this.fieldCount) {
+          const end = this.end;
+          this.clear();
+          return end;
+        }
         if (next < 0 || next >= this.positions.length) {
           if (!back) this.clear();
           return null;
@@ -2151,6 +2968,76 @@ var require_trail = __commonJS({
       }
     };
     module2.exports = { Trail };
+  }
+});
+
+// src/mobile-fields.js
+var require_mobile_fields = __commonJS({
+  "src/mobile-fields.js"(exports2, module2) {
+    var { t: t2 } = require_language();
+    function showMobileFields(menu) {
+      const { trail, view, popupHost: host } = menu;
+      const doc = host.ownerDocument;
+      const native = doc.body.classList.contains("has-native-chrome");
+      const rect = trail.active && menu.from === null && menu.focused && menu.plugin.settings.showHints !== false && view.coordsAtPos(menu.head);
+      if (!rect || menu.destroyed || trail.i >= trail.fieldCount) {
+        menu.fieldTip?.remove();
+        return;
+      }
+      let tip = menu.fieldTip;
+      if (!tip?.isConnected || tip.ownerDocument !== doc || tip.classList.contains("ns-field-actions") === native) {
+        tip?.remove();
+        tip = menu.fieldTip = doc.createElement("div");
+        tip.className = "ns-field-tip";
+        const count2 = doc.createElement("span");
+        count2.setAttribute("role", "status");
+        tip.append(count2);
+        if (!native) {
+          tip.classList.add("ns-field-actions");
+          tip.setAttribute("role", "group");
+          tip.setAttribute("aria-label", t2("\u586B\u5199\u5360\u4F4D\u7B26", "Fill placeholders"));
+          for (const back of [true, false]) {
+            const button = doc.createElement("button");
+            button.type = "button";
+            button.tabIndex = -1;
+            button.addEventListener("pointerdown", (e) => e.preventDefault());
+            button.addEventListener("mousedown", (e) => e.preventDefault());
+            button.onclick = () => {
+              if (menu.fieldTip === tip && tip.isConnected && menu.focused)
+                menu.stepField(back, true);
+            };
+            if (back) tip.prepend(button);
+            else tip.append(button);
+          }
+        }
+        host.append(tip);
+      }
+      const count = tip.querySelector("span");
+      const position = trail.i + 1 + " / " + trail.fieldCount;
+      if (count.textContent !== position) count.textContent = position;
+      if (!native) {
+        const prev = tip.firstElementChild, next = tip.lastElementChild;
+        prev.textContent = t2("\u4E0A\u4E00\u5904", "Back");
+        next.textContent = trail.i + 1 === trail.fieldCount ? t2("\u5B8C\u6210", "Done") : t2("\u4E0B\u4E00\u5904", "Next");
+        prev.disabled = !menu.canStepField(true);
+        next.disabled = !menu.canStepField(false);
+      }
+      const win = doc.defaultView, viewport = win.visualViewport;
+      const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
+      const right = x + (viewport?.width ?? win.innerWidth), bottom = y + (viewport?.height ?? win.innerHeight);
+      const r = menu.hostRect(rect);
+      const height = tip.offsetHeight, width = tip.offsetWidth;
+      const header = (menu.canvasFrame ?? view.dom)?.closest?.(".workspace-leaf-content")?.querySelector(":scope > .view-header")?.getBoundingClientRect();
+      const top = Math.max(y, header?.bottom ?? y);
+      const above = r.top - height - 8;
+      tip.style.left = Math.max(x + 4, Math.min(right - width - 4, r.left - width / 2)) + "px";
+      tip.style.top = Math.max(
+        y + 4,
+        Math.min(bottom - height - 4, above >= top + 4 ? above : r.bottom + 8)
+      ) + "px";
+      tip.style.visibility = r.top > bottom || r.bottom < y || r.left < x || r.left > right ? "hidden" : "visible";
+    }
+    module2.exports = { showMobileFields };
   }
 });
 
@@ -2182,26 +3069,36 @@ var require_navigation = __commonJS({
         this.withinIndex = null;
         this.lastQuery = null;
       }
-      setSearchText(text) {
+      contentTerm() {
+        if (this.locating) return this.filterTerm || "";
+        return (this.query() || "").slice(
+          (this.scope?.prefix ?? this.inputRoot).length
+        );
+      }
+      get resultKey() {
+        return this.locating ? this.filterKey : this.rows?.[this.selected]?.entry?.key;
+      }
+      setSearchText(text, keepKey) {
         if (this.query() !== text) this.replace(this.from, this.head, text);
-        this.refresh();
+        this.refresh(keepKey);
       }
       allNotes() {
         if (!this.profileFor("nsVault")) return;
         this.rememberLevel();
-        const term = this.query().slice(this.inputRoot.length);
+        const term = this.contentTerm(), key = this.resultKey;
         this.setRoute("nsVault");
         this.locations = null;
         this.folder = "";
         this.pathText = "";
-        this.setSearchText(this.prefix + term);
+        this.setSearchText(this.prefix + term, key);
       }
       chooseSource() {
         const route = this.profileFor("nsLocation");
         if (!route || this.locating) return;
-        const term = (this.query() || "").slice(this.inputRoot.length);
+        const term = this.contentTerm();
         this.rememberLevel();
         this.filterTerm = term;
+        this.filterKey = this.resultKey;
         this.termSources = new Set(this.notes?.keys());
         this.pendingLocations = /* @__PURE__ */ new Set();
         this.prefix = this.plugin.settings.characterTriggers === false ? "" : route.trigger;
@@ -2262,6 +3159,8 @@ var require_navigation = __commonJS({
           raw: this.query(),
           pathText: this.pathText,
           filterTerm: this.filterTerm,
+          filterKey: this.filterKey,
+          entryKey: row?.entry?.key,
           termSources: this.termSources,
           profile: this.profile,
           pending: this.pendingLocations,
@@ -2286,9 +3185,10 @@ var require_navigation = __commonJS({
         this.resetDelete();
         const level = this.levels.at(-1);
         if (this.sourcePath && level?.sourcePath !== this.sourcePath) {
+          const key = this.resultKey;
           this.sourcePath = null;
           this.lastQuery = null;
-          this.refresh();
+          this.refresh(key);
           return true;
         }
         if (!level) {
@@ -2302,6 +3202,7 @@ var require_navigation = __commonJS({
         this.profile = level.profile;
         this.pathText = level.pathText;
         this.filterTerm = level.filterTerm;
+        this.filterKey = level.filterKey;
         this.termSources = level.termSources;
         this.pendingLocations = level.pending;
         this.scope = level.scope;
@@ -2315,8 +3216,12 @@ var require_navigation = __commonJS({
         this.lastQuery = null;
         if (this.query() !== level.raw)
           this.replace(this.from, this.head, level.raw);
-        this.refresh();
+        this.refresh(level.entryKey);
         if (this.popup) this.popup.scrollTop = level.scrollTop;
+        if (level.entryKey) {
+          if (this.rows.length) this.select(this.selected);
+          return true;
+        }
         if (this.rows.length) {
           const at = this.rows.findIndex(
             (r) => level.location ? r.location === level.location : level.heading && r.heading === level.heading && r.source === level.source
@@ -2377,6 +3282,7 @@ var require_navigation = __commonJS({
       resetLocations() {
         this.pathText = "";
         this.filterTerm = "";
+        this.filterKey = void 0;
         this.termSources = null;
         this.levels = [];
         this.folder = "";
@@ -2404,7 +3310,10 @@ var require_navigation = __commonJS({
         this.setRoute("nsLocation");
         this.pathText = "";
         this.folder = "";
-        this.setSearchText(this.inputRoot + (this.filterTerm || ""));
+        this.setSearchText(
+          this.inputRoot + (this.filterTerm || ""),
+          this.filterKey
+        );
       }
       crumbs(bar) {
         const path = this.folder || this.locations?.[0];
@@ -2490,8 +3399,8 @@ var require_navigation = __commonJS({
               "\u5DF2\u9009 " + n + " \u9879 \xB7 Ctrl+\u21B5 \u641C\u7D22",
               "Selected " + n + " \xB7 Ctrl+\u21B5 Search"
             ) : t2(
-              "\u21B5 \u6253\u5F00 \xB7 Ctrl/\u2318+\u21B5 \u641C\u6574\u76EE\u5F55 \xB7 Shift+\u21B5 \u591A\u9009",
-              "\u21B5 Open \xB7 Ctrl/\u2318+\u21B5 Search folder \xB7 Shift+\u21B5 Mark"
+              "Shift+\u21B5 \u591A\u9009",
+              "Shift+\u21B5 Mark"
             )
           );
           if (n)
@@ -2522,7 +3431,7 @@ var require_navigation = __commonJS({
 var require_config = __commonJS({
   "src/config.js"(exports2, module2) {
     var { library, keysFor, keyError } = require_profiles();
-    var { collision, starts } = require_triggers();
+    var { triggerPairs } = require_conflicts();
     var { derived, migrateRoutes, names } = require_features();
     var SCHEMA = 2;
     var defaults = {
@@ -2569,29 +3478,15 @@ var require_config = __commonJS({
       ].filter(Boolean);
       if (typeof s.trigger !== "string" || typeof s.browseTrigger !== "string" || list.some((v) => typeof v !== "string" || /\s/.test(v)))
         throw Error("\u89E6\u53D1\u7B26\u4E0D\u80FD\u5305\u542B\u7A7A\u767D / No whitespace in triggers");
-      const pair = collision(list, s.dualTriggers) || collision([s.pagePrev, s.pageNext], s.dualTriggers);
-      if (pair) throw Error("\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger conflict \xB7 " + pair.join(" = "));
+      const pair = triggerPairs(s, other)[0];
+      if (pair) {
+        const desc = pair.map((r) => r.name.join(" / ") + "\u300C" + r.value + "\u300D").join(" \u2194 ");
+        throw Error(
+          (pair[1].external ? "\u4E0E\u53E6\u4E00\u7248\u672C\u51B2\u7A81 / Trigger overlaps another active version \xB7 " : "\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger conflict \xB7 ") + desc
+        );
+      }
       if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
         throw Error("\u522B\u540D\u5206\u9694\u7B26\u65E0\u6548 / Invalid separator");
-      if (other?.characterTriggers !== false && other && s.characterTriggers) {
-        const used = [
-          other.trigger,
-          other.browseTrigger,
-          other.localTrigger,
-          other.vaultTrigger,
-          other.locationTrigger,
-          other.hereTrigger,
-          ...(other.profiles || []).filter((p) => p.enabled !== false).map((p) => p.trigger)
-        ].filter(Boolean);
-        if (list.some(
-          (k) => used.some(
-            (u) => starts(k, u, s.dualTriggers || other.dualTriggers) || starts(u, k, s.dualTriggers || other.dualTriggers)
-          )
-        ))
-          throw Error(
-            "\u4E0E\u540C\u65F6\u542F\u7528\u7684\u53E6\u4E00\u7248\u672C\u89E6\u53D1\u7B26\u51B2\u7A81 / Trigger overlaps another active version"
-          );
-      }
     }
     function migrate(saved, version) {
       assert(plain(saved));
@@ -2652,6 +3547,8 @@ var require_config = __commonJS({
         "track",
         "quickOnly",
         "showBind",
+        "allowPreview",
+        "manualZoom",
         "showHints"
       ])
         assert(s[k] === void 0 || typeof s[k] === "boolean");
@@ -2692,6 +3589,22 @@ var require_config = __commonJS({
         assert(!p.mode || ["pick", "search"].includes(p.mode));
         assert(!p.group || typeof p.group === "string");
         assert(!p.file || validPath(p.file));
+        if (p.extraScopes !== void 0) {
+          assert(["file", "group"].includes(p.source) && validPath(p.file));
+          assert(Array.isArray(p.extraScopes));
+          const seen = /* @__PURE__ */ new Set();
+          for (const item of [p, ...p.extraScopes]) {
+            assert(plain(item) && validPath(item.file));
+            if (p.source === "group")
+              assert(typeof item.group === "string" && item.group.trim());
+            const id = JSON.stringify([
+              item.file,
+              p.source === "group" ? item.group : ""
+            ]);
+            assert(!seen.has(id), "\u6765\u6E90\u6216\u5206\u7EC4\u91CD\u590D / Duplicate source or group");
+            seen.add(id);
+          }
+        }
         assert(p.limit == null || Number.isInteger(p.limit) && p.limit >= 0);
       }
       assert(
@@ -2707,6 +3620,8 @@ var require_config = __commonJS({
             "canvas",
             "pick",
             "nest",
+            "reader",
+            "zoom",
             "routes"
           ].includes(key) && Number.isInteger(i) && i >= 0 && i < 6
         );
@@ -2767,12 +3682,13 @@ var require_config = __commonJS({
         throw Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25 / Backup verification failed");
       return file;
     }
-    async function load(p) {
+    async function load(p, onUpgrade) {
       const saved = await p.loadData() || {};
       const s = migrate(saved, p.manifest.version);
       if (Object.keys(saved).length && (saved.schema !== SCHEMA || saved.lastVersion !== p.manifest.version)) {
         await backup(p, saved, "upgrade");
         await p.saveData(s);
+        onUpgrade?.(saved.lastVersion);
       }
       return s;
     }
@@ -2793,6 +3709,7 @@ var require_config = __commonJS({
 // src/bind-slot.js
 var require_bind_slot = __commonJS({
   "src/bind-slot.js"(exports2, module2) {
+    var { imeKey, trackIME } = require_keyboard();
     var { Modal } = require("obsidian");
     var { t: t2 } = require_language();
     var { validTriggers } = require_config();
@@ -2834,7 +3751,9 @@ var require_bind_slot = __commonJS({
         pos = keys.direct.length;
         keys.direct += letter;
         if (keyError(keys))
-          throw Error(t2("\u6309\u952E\u51B2\u7A81\u6216\u9762\u677F\u5DF2\u6EE1", "Conflicting key or full panel."));
+          throw Error(
+            require_conflicts().keyMessage(keys, t2) || t2("\u6309\u952E\u51B2\u7A81\u6216\u9762\u677F\u5DF2\u6EE1", "Conflicting key or full panel.")
+          );
       }
       if (draft.slots[pos] && draft.slots[pos] !== entry.key)
         throw Error(
@@ -2967,8 +3886,9 @@ var require_bind_slot = __commonJS({
             key.select();
           }
         };
+        trackIME(el);
         el.onkeydown = (e) => {
-          if (e.isComposing || e.keyCode === 229) return;
+          if (e.defaultPrevented || imeKey(e)) return;
           if (e.target === key && ["ArrowDown", "ArrowUp"].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
             e.preventDefault();
             e.stopPropagation();
@@ -3000,6 +3920,21 @@ var require_bind_slot = __commonJS({
 // src/menu.js
 var require_menu = __commonJS({
   "src/menu.js"(exports2, module2) {
+    var {
+      context,
+      imeKey,
+      composing,
+      editorComposing,
+      resultActions,
+      cycle
+    } = require_keyboard();
+    var {
+      toggleDetail,
+      closeDetail,
+      detailKey,
+      previewTitle
+    } = require_detail();
+    var { markMatch } = require_preview();
     var { enabled: enabled2 } = require_features();
     var { noteKey: noteKey2 } = require_profiles();
     var directory = require_directory();
@@ -3010,12 +3945,14 @@ var require_menu = __commonJS({
       MarkdownRenderer,
       Component,
       Keymap,
+      Platform: Platform2,
       setIcon
     } = require("obsidian");
     var { profiles: profiles2, keysFor, detect, findRows } = require_profiles();
     var { readBindings } = require_hotkeys();
     var { starts, fold } = require_triggers();
     var { Trail } = require_trail();
+    var { showMobileFields } = require_mobile_fields();
     var { t: t2 } = require_language();
     var { expand, previewMarkdown } = require_format();
     var activationCommands2 = [
@@ -3035,6 +3972,7 @@ var require_menu = __commonJS({
         this.plugin = plugin;
         this.rows = [];
         this.trail = new Trail();
+        this.mobileFields = !!Platform2?.isMobile && !plugin.modal;
         this.first = null;
         this.compositionActive = false;
         this.committed = null;
@@ -3047,12 +3985,15 @@ var require_menu = __commonJS({
         };
         this.outside = (e) => {
           if (this.popup?.contains(e.target) || this.keepFocus?.(e.target)) return;
+          if (this.mobileFields && this.trail.active && (this.fieldTip?.contains(e.target) || this.from === null && e.target.closest?.(".mobile-toolbar")))
+            return;
           this.first = null;
-          this.trail.clear();
+          this.cancelFields();
           this.close();
         };
         this.reposition = () => {
-          this.fieldTip?.remove();
+          if (this.mobileFields) this.scheduleField();
+          else this.fieldTip?.remove();
           if (this.popup) this.schedule();
         };
         this.bindInputWindow = () => {
@@ -3060,6 +4001,10 @@ var require_menu = __commonJS({
           if (!win || win === this.win) return;
           this.listeners?.abort();
           if (this.win) {
+            this.orphanedPreedit = false;
+            this.compositionActive = false;
+            this.pageComposition = null;
+            if (this.mobileFields) this.cancelFields();
             this.win.cancelAnimationFrame(this.frame);
             this.frame = 0;
             this.close();
@@ -3072,30 +4017,42 @@ var require_menu = __commonJS({
           view.contentDOM.addEventListener(
             "compositionstart",
             () => {
-              this.pageComposition = this.from !== null && this.pageSize && this.rows.length > this.pageSize && (this.plugin.settings.pageNext || this.plugin.settings.pagePrev) && this.view.state.selection.main.empty ? {
+              this.pageComposition = context(this) === "results" && this.pageSize && this.rows.length > this.pageSize && (this.plugin.settings.pageNext || this.plugin.settings.pagePrev) && this.view.state.selection.main.empty ? {
                 start: this.from,
                 head: this.head,
                 query: this.query(),
                 selected: this.selected,
                 popup: this.popup
               } : null;
+              this.orphanedPreedit = false;
               this.compositionActive = true;
+              this.scheduleField();
               this.first = null;
               this.committed = null;
             },
             options
           );
           view.contentDOM.addEventListener(
+            "compositionupdate",
+            () => {
+              this.orphanedPreedit = false;
+              this.compositionActive = true;
+            },
+            options
+          );
+          view.contentDOM.addEventListener(
             "compositionend",
             (event) => {
+              this.orphanedPreedit = false;
               this.compositionActive = false;
+              this.scheduleField();
               const before = this.pageComposition;
               this.pageComposition = null;
-              if (before && event.data?.length === 1) {
-                const dir = this.pageDirection({ key: event.data });
+              if (before && event.data && Array.from(event.data).length === 1) {
+                const dir = this.pageDirection({ key: event.data }, before.query);
                 if (dir)
                   this.win.setTimeout(() => {
-                    if (this.popup !== before.popup || !this.focused || this.from !== before.start || this.head !== before.head + 1 || this.query() !== before.query + event.data || this.view.state.readOnly || this.compositionActive)
+                    if (context(this) !== "results" || this.popup !== before.popup || !this.focused || this.from !== before.start || this.head !== before.head + event.data.length || this.query() !== before.query + event.data || this.view.state.readOnly || this.compositionActive)
                       return;
                     this.replace(before.head, this.head, "");
                     this.refresh();
@@ -3116,7 +4073,10 @@ var require_menu = __commonJS({
               this.fieldTip?.remove();
               this.first = null;
               this.committed = null;
+              if (this.compositionActive && view.compositionStarted && !view.composing)
+                this.orphanedPreedit = true;
               this.compositionActive = false;
+              this.pageComposition = null;
               queueMicrotask(() => {
                 if (!this.focused) this.close();
               });
@@ -3124,6 +4084,16 @@ var require_menu = __commonJS({
             options
           );
           const host = this.canvasFrame?.ownerDocument.defaultView;
+          if (this.mobileFields) {
+            const viewport = (host ?? win).visualViewport;
+            viewport?.addEventListener("resize", this.reposition, options);
+            viewport?.addEventListener("scroll", this.reposition, options);
+            view.contentDOM.addEventListener(
+              "focus",
+              () => this.scheduleField(),
+              options
+            );
+          }
           for (const target of host ? [win, host] : [win]) {
             target.addEventListener("pointerdown", this.outside, options);
             target.addEventListener("resize", this.reposition, options);
@@ -3152,7 +4122,7 @@ var require_menu = __commonJS({
           this.releasePickFocus();
           return;
         }
-        if (this.compositionActive || v.composing || !this.focused) return;
+        if (editorComposing(this) || !this.focused) return;
         if (!this.pickTarget) {
           let target = this.popup;
           if (this.canvasFrame || v.dom.closest(".canvas-node")) {
@@ -3167,6 +4137,7 @@ var require_menu = __commonJS({
             t2("\u7D20\u6750\u9009\u62E9\uFF0C\u6309\u65B9\u5411\u952E\u79FB\u52A8", "Snippet selection, use arrow keys")
           );
           this.pickTarget = target;
+          require_keyboard().trackIME(target);
           target.onblur = () => queueMicrotask(() => {
             if (this.pickTarget === target && !this.focused) this.close();
           });
@@ -3183,24 +4154,16 @@ var require_menu = __commonJS({
           this.view.focus();
         if (el !== this.popup) el.remove();
       }
-      // Some IMEs report Process/229 even for a non-editable target. Map only
-      // bound keys in selection mode. Ongoing preedit belongs to the IME.
-      selectionKey(e) {
-        if (e.keyCode !== 229 && e.key !== "Process" && e.key !== "Unidentified")
-          return e.key;
-        if (!this.pick || this.from === null || e.ctrlKey || e.altKey || e.metaKey)
-          return "";
-        if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(-1).toLowerCase();
-        if (/^Digit[0-9]$/.test(e.code) && !e.shiftKey) return e.code.slice(-1);
-        return "";
-      }
       get focused() {
         const el = this.view.contentDOM;
         return !!this.sourceInput && this.sourceInput.ownerDocument.activeElement === this.sourceInput || el.contains(el.ownerDocument.activeElement) || !!this.pickTarget && this.pickTarget === el.ownerDocument.activeElement;
       }
       update(u) {
         this.bindInputWindow();
-        if (u.docChanged || u.selectionSet) this.fieldTip?.remove();
+        if (this.orphanedPreedit && !this.view.compositionStarted)
+          this.orphanedPreedit = false;
+        if (!this.mobileFields && (u.docChanged || u.selectionSet))
+          this.fieldTip?.remove();
         if (this.first?.sealed && (u.docChanged || u.selectionSet))
           this.first = null;
         if (this.first && u.docChanged)
@@ -3208,7 +4171,13 @@ var require_menu = __commonJS({
         if (u.transactions?.some(
           (tr) => tr.isUserEvent?.("undo") || tr.isUserEvent?.("redo")
         ))
-          this.trail.clear();
+          this.cancelFields();
+        if (this.mobileFields && this.trail.active) {
+          if (!editorComposing(this) && (u.state.readOnly || !u.state.selection.main.empty || u.state.selection.ranges.length !== 1))
+            this.cancelFields();
+          else if (u.docChanged || u.selectionSet || u.geometryChanged)
+            this.scheduleField();
+        }
         if (this.trail.active && u.docChanged) this.trail.map(u.changes);
         if (u.docChanged || u.selectionSet) this.committed = null;
         if (this.from === null && this.dual && this.plugin.settings.characterTriggers !== false && u.docChanged && u.state.selection.ranges.length === 1 && u.state.selection.main.empty && u.transactions.some(
@@ -3230,7 +4199,7 @@ var require_menu = __commonJS({
       }
       afterTyping() {
         const item = this.committed, v = this.view;
-        if (!item || this.compositionActive || v.composing) return;
+        if (!item || editorComposing(this)) return;
         this.committed = null;
         if (!this.dual || v.state.readOnly || !this.focused || this.from !== null || this.plugin.settings.characterTriggers === false || v.state.doc !== item.doc || this.head !== item.head || !v.state.selection.main.empty)
           return;
@@ -3308,14 +4277,15 @@ var require_menu = __commonJS({
       switchProfile(id, keep = true) {
         const p = this.profileFor(id);
         if (!p) return;
-        const old = this.query() || "";
-        const raw = keep && !this.scope && p.id !== "localSave" ? old.slice(this.prefix?.length || 0) : "";
+        const carry = keep && p.id !== "localSave" && this.profile?.id !== "localSave";
+        const raw = carry ? this.contentTerm() : "";
+        const key = carry ? this.resultKey : void 0;
         const start = this.from ?? this.head;
         const prefix = p.trigger || "";
         this.scope = null;
         if (start !== this.head || prefix || raw)
           this.replace(start, this.head, prefix + raw);
-        this.open(start, p);
+        this.open(start, p, key);
       }
       toggleMode() {
         this.resetDelete();
@@ -3330,31 +4300,37 @@ var require_menu = __commonJS({
       get pageStart() {
         return this.pageSize ? Math.floor(this.selected / this.pageSize) * this.pageSize : 0;
       }
-      pageDirection(e) {
-        if (!this.pageSize || this.rows.length <= this.pageSize || e.ctrlKey || e.altKey || e.metaKey)
+      // Menu actions and longer triggers own their keys before optional page shortcuts.
+      pageKey(value, raw = this.query()) {
+        if (!value) return "";
+        const s = this.plugin.settings;
+        const norm = (k) => fold(k || "", this.dual);
+        const key = norm(value);
+        if (key === " " || key === "/" || key === norm(s.aliasSeparator)) return "";
+        if (!this.locked && raw != null && this.triggers.some((trigger) => starts(trigger, raw + value, this.dual)))
+          return "";
+        if (this.plugin.library && enabled2(s, "custom") && this.keys) {
+          const same = (k) => norm(k).toLowerCase() === key.toLowerCase();
+          if (this.canPick && same(this.keys.toggle)) return "";
+          if (this.pick && Object.entries(this.keys).some(
+            ([action, k]) => action === "direct" ? Array.from(k).some(same) : same(k)
+          ))
+            return "";
+        }
+        return value;
+      }
+      pageDirection(e, raw) {
+        if (imeKey(e) || !this.pageSize || this.rows.length <= this.pageSize || e.ctrlKey || e.altKey || e.metaKey)
           return 0;
         if (e.key === "PageUp") return -1;
         if (e.key === "PageDown") return 1;
         const s = this.plugin.settings;
         if (!s.pagePrev && !s.pageNext) return 0;
-        let k = e.key;
-        if (e.keyCode === 229 || k === "Process" || k === "Unidentified") {
-          const pair = {
-            BracketLeft: "[{",
-            BracketRight: "]}",
-            Semicolon: ";:",
-            Comma: ",<",
-            Period: ".>",
-            Minus: "-_",
-            Equal: "=+",
-            Backquote: "`~",
-            Quote: `'"`
-          }[e.code];
-          k = this.dual && pair ? pair[Number(!!e.shiftKey)] : this.selectionKey(e);
-        }
-        if (!k || k.length !== 1) return 0;
+        const k = e.key;
+        if (!k || Array.from(k).length !== 1) return 0;
         const key = fold(k, this.dual);
-        return key === fold(s.pagePrev || "", this.dual) ? -1 : key === fold(s.pageNext || "", this.dual) ? 1 : 0;
+        const dir = key === fold(s.pagePrev || "", this.dual) ? -1 : key === fold(s.pageNext || "", this.dual) ? 1 : 0;
+        return dir && this.pageKey(k, raw) ? dir : 0;
       }
       flipPage(direction) {
         const target = this.pageStart + direction * this.pageSize;
@@ -3379,12 +4355,12 @@ var require_menu = __commonJS({
           };
           footer.append(b);
         };
-        add(-1, s.pagePrev || "PgUp", t2("\u4E0A\u4E00\u9875", "Previous page"));
+        add(-1, this.pageKey(s.pagePrev) || "PgUp", t2("\u4E0A\u4E00\u9875", "Previous page"));
         docLabel(
           footer,
           this.pageStart / size + 1 + " / " + Math.ceil(this.rows.length / size)
         );
-        add(1, s.pageNext || "PgDn", t2("\u4E0B\u4E00\u9875", "Next page"));
+        add(1, this.pageKey(s.pageNext) || "PgDn", t2("\u4E0B\u4E00\u9875", "Next page"));
         this.popup.append(footer);
       }
       directKey(row, i) {
@@ -3455,6 +4431,7 @@ var require_menu = __commonJS({
         this.popup.prepend(bar);
       }
       select(i) {
+        closeDetail(this);
         if (!this.rows.length) return;
         this.resetDelete();
         const previous = this.items.children[this.selected - this.firstRendered];
@@ -3541,7 +4518,8 @@ var require_menu = __commonJS({
         const text = this.view.state.sliceDoc(this.from, this.head);
         return !text.includes("\n") && (this.locked ? starts(text, this.locked.trigger || "", this.dual) : this.triggers.some((t3) => starts(text, t3, this.dual))) ? text : null;
       }
-      open(from, locked = null) {
+      open(from, locked = null, keepKey) {
+        if (this.mobileFields) this.fieldTip?.remove();
         this.resetLocations();
         this.scope = null;
         this.committed = null;
@@ -3552,7 +4530,7 @@ var require_menu = __commonJS({
         this.from = from;
         this.selected = 0;
         this.lastQuery = null;
-        this.refresh();
+        this.refresh(keepKey);
       }
       close(restore = true) {
         this.pageComposition = null;
@@ -3574,13 +4552,15 @@ var require_menu = __commonJS({
         this.popup?.remove();
         this.popup = null;
         this.items = null;
+        this.scheduleField();
       }
       releasePreviews() {
+        closeDetail(this, false);
         this.observer?.disconnect();
         this.previews?.unload();
         this.previews = null;
       }
-      refresh() {
+      refresh(keepKey) {
         if (this.from === null || this.compositionActive) return;
         const raw = this.query();
         if (raw === null || !this.focused) {
@@ -3618,6 +4598,7 @@ var require_menu = __commonJS({
           if (this.scope && !raw.startsWith(this.scope.prefix)) this.scope = null;
           this.browse = p.id === "browse" || !!this.scope;
           const term = this.resolveScope(raw.slice(this.prefix.length));
+          this.previewQuery = this.locating ? "" : term;
           const text = (this.scope?.group || "") + term;
           this.matches = this.locating ? this.locationMatches() : findRows(
             this.plugin,
@@ -3652,17 +4633,12 @@ var require_menu = __commonJS({
             if (row.source?.path && !row.entry?.localId && !this.notes.has(row.source.path))
               this.notes.set(row.source.path, row.source);
           }
-          this.filterRows();
-          if (previous)
-            this.selected = Math.max(
-              0,
-              this.rows.findIndex((r) => r.entry?.key === previous)
-            );
+          this.filterRows(keepKey ?? previous);
           this.draw();
         }
         this.position();
       }
-      filterRows() {
+      filterRows(keepKey) {
         let rows = this.sourcePath ? this.matches.filter(
           (r) => r.source?.path === this.sourcePath && !r.entry?.localId
         ) : this.matches;
@@ -3671,6 +4647,10 @@ var require_menu = __commonJS({
         this.rows = this.profile.limit ? rows.slice(0, this.profile.limit) : rows;
         if (this.rows.length < rows.length && rows.at(-1)?.type === "add")
           this.rows.push(rows.at(-1));
+        this.selected = keepKey ? Math.max(
+          0,
+          this.rows.findIndex((r) => r.entry?.key === keepKey)
+        ) : 0;
       }
       draw() {
         const doc = this.popupHost.ownerDocument;
@@ -3684,7 +4664,7 @@ var require_menu = __commonJS({
           });
           this.popup.addEventListener("scroll", () => {
             const pop = this.popup;
-            if (this.pageSize) return;
+            if (this.pageSize || this.detail) return;
             if (pop && !this.sourceInput && this.firstRendered > 0 && pop.scrollTop < 8) {
               const height = pop.scrollHeight;
               this.appendRows(
@@ -3701,6 +4681,7 @@ var require_menu = __commonJS({
           this.popup.addEventListener("click", (e) => {
             if (this.sourceInput) return;
             e.preventDefault();
+            if (this.detail) return;
             const row = e.target.closest("[data-index]");
             if (row) {
               const index = Number(row.dataset.index);
@@ -3725,6 +4706,11 @@ var require_menu = __commonJS({
                     );
                   return;
                 }
+                if (action === "expand" || action === "origin")
+                  this.selectAction(
+                    this.rows[index],
+                    e.target.closest("button[data-action]")
+                  );
                 void this.runAction(this.rows[index], action);
                 return;
               }
@@ -3777,6 +4763,8 @@ var require_menu = __commonJS({
         this.rendered = 0;
         this.syncPickFocus();
         if (!this.rows.length) {
+          this.items.setAttribute("role", "status");
+          this.items.classList.add("ns-empty");
           this.items.textContent = this.locating ? t2("\u6CA1\u6709\u5339\u914D\u7684\u6587\u4EF6\u5939\u6216\u7B14\u8BB0", "No matching folders or notes") : this.profile.id === "localSave" ? t2(
             "\u8F93\u5165\u5185\u5BB9\uFF0C\u53EF\u5728\u5206\u9694\u7B26\u540E\u586B\u5199\u522B\u540D",
             "Type content and optionally an alias"
@@ -3794,19 +4782,7 @@ var require_menu = __commonJS({
             if (component !== this.previews) return;
             for (const { target, isIntersecting } of records) {
               if (!isIntersecting) continue;
-              this.observer.unobserve(target);
-              const row = this.rows[Number(target.parentElement.dataset.index)];
-              MarkdownRenderer.render(
-                this.plugin.app,
-                previewMarkdown(row),
-                target,
-                row.source.path,
-                component
-              ).then(() => {
-                if (target.isConnected) this.schedule();
-              }).catch(() => {
-                target.textContent = row.body;
-              });
+              this.renderPreview(target);
             }
           },
           { root: this.popup, rootMargin: "80px" }
@@ -3817,6 +4793,28 @@ var require_menu = __commonJS({
           this.firstRendered + (this.pageSize || 35)
         );
         this.reveal(this.popup.querySelector(".is-selected"));
+      }
+      async renderPreview(target) {
+        if (target.dataset.started || !this.previews) return;
+        target.dataset.started = "true";
+        this.observer.unobserve(target);
+        const row = this.rows[Number(target.parentElement.dataset.index)];
+        const component = this.previews;
+        try {
+          await MarkdownRenderer.render(
+            this.plugin.app,
+            previewMarkdown(row),
+            target,
+            row.source.path,
+            component
+          );
+        } catch {
+          target.textContent = row.body;
+        }
+        if (component === this.previews && target.isConnected) {
+          markMatch(target, this.previewQuery);
+          this.schedule();
+        }
       }
       reveal(item) {
         if (!item || !this.popup) return;
@@ -3832,12 +4830,17 @@ var require_menu = __commonJS({
       }
       appendRows(first, end, prepend = false) {
         const fragment = this.items.ownerDocument.createDocumentFragment();
+        const expandTitle = this.plugin.settings.allowPreview ? previewTitle(this, "expand") : "";
+        const actionKeys = {};
+        const host = this.plugin.modal?.hostPlugin ?? this.plugin;
         this.rows.slice(first, end).forEach((row, offset) => {
           const item = this.popup.ownerDocument.createElement("div");
           item.className = "suggestion-item" + (first + offset === this.selected ? " is-selected" : "");
           item.dataset.index = String(first + offset);
           if (this.notes.size > 1 && row.source?.path) item.title = row.source.path;
           item.setAttribute("role", "option");
+          item.setAttribute("aria-posinset", String(first + offset + 1));
+          item.setAttribute("aria-setsize", String(this.rows.length));
           item.setAttribute(
             "aria-selected",
             String(first + offset === this.selected)
@@ -3917,17 +4920,16 @@ var require_menu = __commonJS({
                 e.stopPropagation();
                 showSources(this, row.origins);
               };
-            } else if (this.notes.size > 1 && this.profile.route) {
-              const tag = docLabel(
-                item,
-                row.source.path.split("/").pop().replace(/\.md$/i, "")
-              );
-              tag.title = row.source.path;
-              tag.className = "ns-local ns-file-tag";
             }
             this.observer.observe(preview);
           } else {
-            item.textContent = row.type === "heading" ? (this.locations && row.heading ? "H" + row.path.length + "  " : "\u25B8 ") + row.label : row.type === "alias" ? (row.alias ? t2("\u6DFB\u52A0\u522B\u540D", "Add alias") : t2("\u6E05\u9664\u522B\u540D", "Clear aliases")) + " \xB7 " + row.label + (row.alias ? " \u2192 " + row.alias : "") + " \xB7 " + row.source.path : row.local ? this.captureLabel + (row.alias ? " \xB7 " + row.alias : "") : t2("\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Save to default note");
+            item.textContent = row.type === "heading" ? (this.locations && row.heading ? "H" + row.path.length + "  " : "\u25B8 ") + (this.notes.size > 1 && row.heading ? row.heading.name : row.label) : row.type === "alias" ? (row.alias ? t2("\u6DFB\u52A0\u522B\u540D", "Add alias") : t2("\u6E05\u9664\u522B\u540D", "Clear aliases")) + " \xB7 " + row.label + (row.alias ? " \u2192 " + row.alias : "") + " \xB7 " + row.source.path : row.local ? this.captureLabel + (row.alias ? " \xB7 " + row.alias : "") : t2("\u5B58\u5165\u7D20\u6750\u7B14\u8BB0", "Save to default note");
+          }
+          if (this.notes.size > 1 && row.source?.path && (row.type === "heading" && row.heading || row.type === "entry" && !row.entry.localId && !(row.origins?.size > 1))) {
+            const path = row.source.path;
+            const tag = docLabel(item, path.split("/").pop().replace(/\.md$/i, ""));
+            tag.title = path;
+            tag.className = "ns-local ns-file-tag";
           }
           if (row.type === "heading" && this.profile.id === "search" && row.source?.path === this.plugin.settings.source) {
             docLabel(item, t2("\u21B5 \u8865\u5168\u8DEF\u5F84", "\u21B5 Complete path")).className = "ns-location-detail";
@@ -3942,19 +4944,15 @@ var require_menu = __commonJS({
               (isNew ? t2("\u65B0\u5EFA\u5206\u7EC4 \xB7 ", "New group \xB7 ") : t2("\u5B58\u5230 \xB7 ", "Save in \xB7 ")) + label
             ).className = "ns-location-detail";
           }
-          const actions = row.origins?.size > 1 ? [] : this.plugin.canDelete?.(row) ? ["edit", "delete"] : row.type === "heading" && row.heading && this.plugin.writable?.(row.source) ? ["edit", "delete"] : [];
+          const actions = resultActions(this.plugin, row, this.profile);
           const key = this.directKey(row, first + offset);
           if (key) {
             const k = docLabel(item, key.toUpperCase());
             k.className = "ns-key";
             item.prepend(k);
           }
-          if (row.entry?.localId && this.plugin.canPromote?.(row) !== false)
-            actions.push("promote");
-          if (enabled2(this.plugin.settings, "custom") && this.plugin.settings.showBind === true && !this.plugin.modal && row.type === "entry" && row.entry?.key && !row.entry.localId && !row.origins && this.profile.sort !== "fixed")
-            actions.push("bind");
-          let layer = item;
-          if (actions.length && !this.items.classList.contains("ns-grid")) {
+          let layer;
+          if (actions.length) {
             item.classList.add("ns-has-actions");
             const more = item.ownerDocument.createElement("button");
             more.type = "button";
@@ -3966,6 +4964,15 @@ var require_menu = __commonJS({
             more.setAttribute("aria-expanded", "false");
             layer = item.ownerDocument.createElement("div");
             layer.className = "ns-action-layer";
+            layer.setAttribute("role", "group");
+            layer.setAttribute(
+              "aria-label",
+              t2(
+                "\u2190 \u2192 \u5207\u6362\u64CD\u4F5C\uFF0CEnter \u6267\u884C\uFF0C\u9996\u9879\u6309 \u2190 \u6216\u4EFB\u610F\u9879\u6309 Esc \u8FD4\u56DE",
+                "\u2190 \u2192 switch actions, Enter runs, Esc or \u2190 at the first action returns"
+              )
+            );
+            layer.title = layer.getAttribute("aria-label");
             layer.hidden = true;
             item.append(layer, more);
           }
@@ -3977,7 +4984,15 @@ var require_menu = __commonJS({
             button.className = "note-snippets-delete";
             button.setAttribute("aria-label", this.actionLabel(action));
             button.textContent = this.actionLabel(action);
-            button.title = button.textContent + (action === "bind" ? " Ctrl+Shift+B" : action === "edit" ? " Ctrl+Shift+E" : "") + " \xB7 " + row.source.path;
+            const shortcut = (action === "bind" || action === "edit") && host.manifest && host.app ? actionKeys[action] ??= require_hotkeys().shortcutText(
+              host,
+              "candidate-" + action
+            ) : "";
+            button.title = [
+              action === "expand" ? expandTitle : button.textContent,
+              shortcut,
+              row.source.path
+            ].filter(Boolean).join(" \xB7 ");
             layer.append(button);
           }
         });
@@ -3990,6 +5005,8 @@ var require_menu = __commonJS({
         }
       }
       actionLabel(action) {
+        if (action === "expand") return t2("\u5C55\u5F00", "Expand");
+        if (action === "origin") return t2("\u9009\u62E9\u51FA\u5904", "Choose origin");
         if (action === "bind") return t2("\u7ED1\u952E", "Bind");
         if (action === "promote") return t2("\u8F6C\u901A\u7528", "Promote");
         return action === "delete" ? t2("\u5220\u9664", "Delete") : t2("\u7F16\u8F91", "Edit");
@@ -4005,13 +5022,17 @@ var require_menu = __commonJS({
         more.setAttribute("aria-label", more.title);
       }
       selectAction(row, button) {
+        const scroll = this.deleteAction?.scroll ?? this.popup.scrollTop;
         this.resetDelete();
         if (!button) return;
         const action = button.dataset.action;
-        this.deleteAction = { row, button, action };
+        this.deleteAction = { row, button, action, scroll };
         this.setActionLayer(button, true);
         button.classList.add("is-armed");
-        button.textContent = (action === "delete" ? t2("\u786E\u8BA4\u5220\u9664", "Confirm deletion") : this.actionLabel(action)) + " \u21B5";
+        button.textContent = this.actionLabel(action) + " \u21B5";
+        button.setAttribute("aria-pressed", "true");
+        const layer = button.parentElement;
+        layer.scrollLeft = button.offsetLeft - (layer.clientWidth - button.offsetWidth) / 2;
       }
       resetDelete() {
         if (!this.deleteAction) return;
@@ -4020,10 +5041,16 @@ var require_menu = __commonJS({
         button.classList.remove("is-armed");
         button.setAttribute("aria-label", this.actionLabel(action));
         button.textContent = this.actionLabel(action);
+        button.removeAttribute("aria-pressed");
+        if (this.popup) this.popup.scrollTop = this.deleteAction.scroll;
         this.deleteAction = null;
       }
       runAction(row, action) {
-        if (row?.origins?.size > 1) return;
+        if (action === "expand") return toggleDetail(this);
+        if (row?.origins?.size > 1) {
+          if (action === "origin") showSources(this, row.origins);
+          return;
+        }
         if (action === "promote") {
           if (this.saving) return;
           this.saving = true;
@@ -4046,6 +5073,7 @@ var require_menu = __commonJS({
       }
       // An unchanged editor can safely resume the menu after dismissing a dialog.
       openDialog(action, row) {
+        const returnToAction = !!this.deleteAction, scroll = this.deleteAction?.scroll ?? this.popup?.scrollTop ?? 0;
         const {
           from,
           head,
@@ -4110,19 +5138,36 @@ var require_menu = __commonJS({
             this.refresh();
             if (this.rows.length)
               this.select(Math.min(selected, this.rows.length - 1));
+            if (this.popup) {
+              this.popup.scrollTop = scroll;
+              const current = this.rows[this.selected];
+              if (returnToAction && current && current.source === row.source && current.body === row.body && current.heading === row.heading)
+                this.selectAction(
+                  current,
+                  this.items.querySelector(
+                    '.is-selected [data-action="' + action + '"]'
+                  )
+                );
+            }
           });
         };
         modal.open();
       }
       async requestDelete(row) {
         if (this.deleting || !this.plugin.canDelete?.(row)) return;
-        if (this.plugin.settings.confirmDelete && (this.deleteAction?.row !== row || this.deleteAction.action !== "delete")) {
+        if (this.plugin.settings.confirmDelete && (this.deleteAction?.row !== row || !this.deleteAction.confirming)) {
           this.selectAction(
             row,
             this.items.children[this.selected - this.firstRendered].querySelector(
               '[data-action="delete"]'
             )
           );
+          if (this.deleteAction) {
+            this.deleteAction.confirming = true;
+            const b = this.deleteAction.button;
+            b.textContent = t2("\u786E\u8BA4\u5220\u9664", "Confirm delete") + " \u21B5";
+            b.setAttribute("aria-label", b.textContent);
+          }
           return;
         }
         this.resetDelete();
@@ -4164,7 +5209,7 @@ var require_menu = __commonJS({
       }
       position() {
         if (!this.popup) return;
-        this.fitRows();
+        if (!this.detail) this.fitRows();
         const pop = this.popup;
         const caret = this.view.coordsAtPos(this.head);
         const anchor = this.profile?.id === "nsLocation" ? this.view.coordsAtPos(this.from) : null;
@@ -4175,16 +5220,7 @@ var require_menu = __commonJS({
           return;
         }
         const win = pop.ownerDocument.defaultView;
-        let { left, top, bottom } = rect;
-        const frame = this.canvasFrame;
-        if (frame && frame.offsetWidth && frame.offsetHeight) {
-          const bounds = frame.getBoundingClientRect();
-          const sx = bounds.width / frame.offsetWidth;
-          const sy = bounds.height / frame.offsetHeight;
-          left = bounds.left + (left + frame.clientLeft) * sx;
-          top = bounds.top + (top + frame.clientTop) * sy;
-          bottom = bounds.top + (bottom + frame.clientTop) * sy;
-        }
+        const { left, top, bottom } = this.hostRect(rect);
         const below = bottom + 4;
         const roomBelow = Math.max(0, win.innerHeight - below - 4);
         const roomAbove = Math.max(0, top - 8);
@@ -4196,6 +5232,19 @@ var require_menu = __commonJS({
         );
         pop.style.left = Math.max(4, Math.min(left, win.innerWidth - pop.offsetWidth - 6)) + "px";
         pop.style.top = ((scoped ? !above : pop.offsetHeight <= roomBelow) ? below : Math.max(4, top - pop.offsetHeight - 4)) + "px";
+      }
+      hostRect(rect) {
+        let { left, top, bottom } = rect;
+        const frame = this.canvasFrame;
+        if (frame && frame.offsetWidth && frame.offsetHeight) {
+          const bounds = frame.getBoundingClientRect();
+          const sx = bounds.width / frame.offsetWidth;
+          const sy = bounds.height / frame.offsetHeight;
+          left = bounds.left + (left + frame.clientLeft) * sx;
+          top = bounds.top + (top + frame.clientTop) * sy;
+          bottom = bounds.top + (bottom + frame.clientTop) * sy;
+        }
+        return { left, top, bottom };
       }
       async accept() {
         const row = this.rows[this.selected];
@@ -4281,7 +5330,39 @@ var require_menu = __commonJS({
         if (row.type === "entry") this.plugin.used?.(row.entry, this.owner?.path);
         return row;
       }
+      cancelFields() {
+        this.trail.clear();
+        this.fieldTip?.remove();
+        this.fieldTip = null;
+        if (this.fieldFrame) this.win.cancelAnimationFrame(this.fieldFrame);
+        this.fieldFrame = 0;
+      }
+      scheduleField() {
+        if (!this.mobileFields || !this.trail.active || this.destroyed || this.fieldFrame || this.from !== null)
+          return;
+        this.fieldFrame = this.win.requestAnimationFrame(() => {
+          this.fieldFrame = 0;
+          this.showField();
+        });
+      }
+      canStepField(back) {
+        const { state, dom } = this.view;
+        return this.mobileFields && !this.destroyed && dom.isConnected && this.from === null && !this.compositionActive && !require_keyboard().formFocused(this) && !editorComposing(this) && !state.readOnly && state.selection.ranges.length === 1 && state.selection.main.empty && this.trail.active && (!back || this.trail.i > 0);
+      }
+      stepField(back, touch = false) {
+        if (touch && !this.canStepField(back)) return false;
+        const anchor = this.trail.move(back, touch);
+        if (anchor === null) {
+          if (!this.trail.active) this.fieldTip?.remove();
+          return false;
+        }
+        this.view.dispatch({ selection: { anchor }, scrollIntoView: true });
+        if (touch && !this.focused) this.view.focus();
+        this.showField();
+        return true;
+      }
       showField() {
+        if (this.mobileFields) return showMobileFields(this);
         this.fieldTip?.remove();
         this.fieldTip = null;
         if (this.plugin.modal || this.plugin.settings.showHints === false || !this.trail.active || this.trail.positions.length < 2 || this.from !== null || !this.focused)
@@ -4309,6 +5390,7 @@ var require_menu = __commonJS({
         if (this.from !== null && this.query() != null) {
           if (key === "nsLocation") return this.chooseSource();
           if (key === "nsVault") return this.allNotes();
+          return this.switchProfile(key);
         }
         this.switchProfile(key, false);
       }
@@ -4325,9 +5407,47 @@ var require_menu = __commonJS({
             return key;
         }
       }
+      enterActions(row) {
+        const first = this.items.children[this.selected - this.firstRendered]?.querySelector("button[data-action]");
+        if (first) this.selectAction(row, first);
+        else if (row?.type === "heading") void this.accept();
+      }
+      actionKey(e) {
+        const { row, action, button } = this.deleteAction;
+        if (e.key === "Enter") {
+          if (!e.repeat && !this.deleting) void this.runAction(row, action);
+        } else if (e.key === "Escape" || e.key === " ") {
+          if (!e.repeat) this.resetDelete();
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          if (e.repeat) return true;
+          const back = e.key === "ArrowLeft";
+          const next = back ? button.previousElementSibling : button.nextElementSibling;
+          if (next) this.selectAction(row, next);
+          else if (back) this.resetDelete();
+        } else if (e.key === "Tab") {
+          if (!e.repeat)
+            this.selectAction(
+              row,
+              cycle(
+                [...button.parentElement.querySelectorAll("[data-action]")],
+                button,
+                e.shiftKey
+              )
+            );
+        } else if (e.key.length !== 1 && ![
+          "ArrowUp",
+          "ArrowDown",
+          "PageUp",
+          "PageDown",
+          "Delete",
+          "Backspace"
+        ].includes(e.key))
+          return false;
+        return true;
+      }
       onKey(e) {
         const v = this.view;
-        if (!this.ownsKey(e) || v.state.readOnly || e.isComposing || v.composing || this.compositionActive)
+        if (e.defaultPrevented || !this.ownsKey(e) || v.state.readOnly || v.state.selection.ranges.length !== 1 || imeKey(e) || composing(this, e) || this.sourceInput)
           return;
         if (this.committed) this.afterTyping();
         if (["Control", "Meta", "Alt"].includes(e.key)) {
@@ -4339,20 +5459,14 @@ var require_menu = __commonJS({
           e.preventDefault();
           e.stopImmediatePropagation();
         };
-        if (e.keyCode === 229 || e.key === "Process" || e.key === "Unidentified") {
-          if (this.from !== null && this.focused) {
-            const dir = this.pageDirection(e);
-            if (dir) {
-              eat();
-              if (!e.repeat) this.flipPage(dir);
-              return;
-            }
-          }
-          const key = this.selectionKey(e);
-          if (!key || !this.focused) return;
-          this.refresh();
-          if (this.from !== null && this.pick && this.shortcut(e, this.rows[this.selected], key))
-            eat();
+        const modified = e.ctrlKey || e.altKey || e.metaKey;
+        const layer = context(this);
+        if (layer === "detail") {
+          if (detailKey(this, e)) eat();
+          return;
+        }
+        if (layer === "action") {
+          if (!modified && this.actionKey(e)) eat();
           return;
         }
         if (this.from !== null && !e.shiftKey && !e.metaKey && !e.ctrlKey && e.altKey) {
@@ -4360,17 +5474,6 @@ var require_menu = __commonJS({
           if (k === "arrowup" && this.hasParent) {
             eat();
             if (!e.repeat) this.goBack();
-            return;
-          }
-        }
-        if (this.from !== null && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !e.defaultPrevented) {
-          const k = e.key.toLowerCase();
-          const action = k === "b" ? "bind" : k === "e" ? "edit" : null;
-          if (action && this.items?.children[this.selected - this.firstRendered]?.querySelector(
-            'button[data-action="' + action + '"]'
-          )) {
-            eat();
-            if (!e.repeat) void this.runAction(this.rows[this.selected], action);
             return;
           }
         }
@@ -4389,7 +5492,6 @@ var require_menu = __commonJS({
             this.activate(activation);
           return;
         }
-        const modified = e.ctrlKey || e.altKey || e.metaKey;
         if (this.from !== null) {
           this.refresh();
           if (this.from !== null && !modified) {
@@ -4403,11 +5505,6 @@ var require_menu = __commonJS({
             if (!e.shiftKey && !this.deleteAction && e.key === "ArrowLeft" && this.hasParent) {
               eat();
               if (!e.repeat) this.goBack();
-              return;
-            }
-            if (!e.shiftKey && row?.origins?.size > 1 && e.key === "ArrowRight") {
-              eat();
-              showSources(this, row.origins);
               return;
             }
             if (!e.shiftKey && this.locating && ["Tab", "ArrowRight"].includes(e.key)) {
@@ -4434,7 +5531,7 @@ var require_menu = __commonJS({
               this.refresh();
               return;
             }
-            if (this.shortcut(e, row)) {
+            if (e.key !== " " && this.shortcut(e, row)) {
               eat();
               return;
             }
@@ -4444,26 +5541,8 @@ var require_menu = __commonJS({
             }
             if (["ArrowRight", "ArrowLeft"].includes(e.key) && !e.shiftKey) {
               eat();
-              const buttons = Array.from(
-                this.items.children[this.selected - this.firstRendered]?.querySelectorAll("button[data-action]") || []
-              );
-              const at = buttons.indexOf(this.deleteAction?.button);
-              const next = e.key === "ArrowRight" ? Math.min(at + 1, buttons.length - 1) : at - 1;
-              this.selectAction(row, buttons[next]);
+              if (e.key === "ArrowRight" && !e.repeat) this.enterActions(row);
               return;
-            }
-            if (this.deleteAction) {
-              if (e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") {
-                eat();
-                if (e.key === "Enter" && !e.repeat)
-                  void this.runAction(row, this.deleteAction.action);
-                return;
-              }
-              this.resetDelete();
-              if (["Escape", "ArrowLeft", " "].includes(e.key)) {
-                eat();
-                return;
-              }
             }
             if (!e.shiftKey && (e.key === "ArrowLeft" || e.key === "Delete")) {
               eat();
@@ -4471,6 +5550,7 @@ var require_menu = __commonJS({
             }
             if (e.key === "Escape") {
               eat();
+              if (e.repeat) return;
               const from = this.from;
               this.close();
               if (this.trail.active) this.replace(from, this.head, "");
@@ -4511,22 +5591,20 @@ var require_menu = __commonJS({
           }
           if (!e.altKey && ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" || e.shiftKey && e.key === "Insert"))
             return;
-          if (modified || !["Process", "Dead", "Unidentified"].includes(e.key))
-            this.close();
+          if (!modified && e.key === "Tab" && this.trail.active) eat();
+          this.close();
+          return;
         }
         if (e.key === "Tab" && !modified && this.trail.active) {
-          const anchor = this.trail.move(e.shiftKey);
-          if (anchor !== null) {
+          if (this.stepField(e.shiftKey)) {
             eat();
-            v.dispatch({ selection: { anchor }, scrollIntoView: true });
-            this.showField();
             return;
           }
         }
         if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Escape"].includes(
           e.key
         ))
-          this.trail.clear();
+          this.cancelFields();
         if (this.plugin.settings.characterTriggers === false) return;
         const s = v.state, triggers = this.triggers, head = this.head;
         const pending = this.first;
@@ -4566,7 +5644,7 @@ var require_menu = __commonJS({
       }
       destroy() {
         this.destroyed = true;
-        this.fieldTip?.remove();
+        this.cancelFields();
         this.win.cancelAnimationFrame(this.frame);
         this.close(false);
         this.view.contentDOM.removeEventListener(
@@ -4582,9 +5660,712 @@ var require_menu = __commonJS({
   }
 });
 
+// src/resolve.js
+var require_resolve = __commonJS({
+  "src/resolve.js"(exports2, module2) {
+    var { imeKey, trackIME } = require_keyboard();
+    var { Modal, Notice: Notice2 } = require("obsidian");
+    var { t: t2 } = require_language();
+    var { triggerRows, triggerPairs } = require_conflicts();
+    var { validTriggers } = require_config();
+    var { fold } = require_triggers();
+    function editConflict(tab, proposal, afterSave) {
+      const plugin = tab.plugin, current = plugin.settings;
+      const pairs = triggerPairs(proposal, plugin.otherSettings());
+      if (!pairs.length) return false;
+      const original = new Map(triggerRows(current).map((r) => [r.key, r.value]));
+      const draft = {
+        ...proposal,
+        profiles: proposal.profiles.map((p) => ({ ...p }))
+      };
+      const snapshot = JSON.stringify(triggerRows(current));
+      class Resolve extends Modal {
+        onClose() {
+          this.contentEl.empty();
+        }
+        onOpen() {
+          this.setTitle(t2("\u89E3\u51B3\u6309\u952E\u51B2\u7A81", "Resolve conflicts"));
+          const el = this.contentEl;
+          el.addClass("ns-resolve");
+          el.createEl("p", {
+            text: t2(
+              "\u76F4\u63A5\u4FEE\u6539\u4EFB\u4E00\u9879\uFF0C\u6216\u6E05\u7A7A\u4EE5\u505C\u7528\u8BE5\u5B57\u7B26\u3002\u4FDD\u5B58\u524D\u4E0D\u4F1A\u6539\u52A8\u914D\u7F6E\u3002",
+              "Edit either field or clear a character to disable it. Changes apply only on save."
+            )
+          });
+          const inputs = /* @__PURE__ */ new Map();
+          const status = el.createDiv({
+            cls: "ns-conflict-message",
+            attr: { role: "status" }
+          });
+          const list = el.createDiv();
+          const foot = el.createDiv({ cls: "ns-update-actions" });
+          const button = (host, text, fn) => {
+            const b = host.createEl("button", { text, attr: { type: "button" } });
+            b.onclick = fn;
+            return b;
+          };
+          button(foot, t2("\u53D6\u6D88", "Cancel"), () => this.close());
+          const save = button(foot, t2("\u4FDD\u5B58\u4FEE\u6539", "Save changes"), async () => {
+            if (!refresh()) return;
+            if (plugin.settings !== current || snapshot !== JSON.stringify(triggerRows(current))) {
+              new Notice2(
+                t2(
+                  "\u8BBE\u7F6E\u5DF2\u6539\u53D8\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002",
+                  "Settings changed. Reopen the dialog."
+                )
+              );
+              return;
+            }
+            save.disabled = true;
+            try {
+              const next = {
+                ...current,
+                dualTriggers: draft.dualTriggers,
+                profiles: draft.profiles
+              };
+              for (const row of triggerRows(draft))
+                if (!row.key.startsWith("profile:")) next[row.key] = row.value;
+              await plugin.replaceConfig(next);
+              this.close();
+              afterSave?.();
+              tab.display();
+            } catch (e) {
+              save.disabled = false;
+              new Notice2(e.message);
+            }
+          });
+          save.addClass("mod-cta");
+          const show = (row) => {
+            const id = (row.external ? "other:" : "") + row.key;
+            if (inputs.has(id)) return;
+            const holder = list.createDiv({ cls: "ns-conflict-field" });
+            const name = (row.external ? t2("\u53E6\u4E00\u7248\u672C \xB7 ", "Other version \xB7 ") : "") + t2(...row.name);
+            holder.createSpan({ text: name });
+            const input = holder.createEl("input", {
+              attr: { type: "text", "aria-label": name, spellcheck: "false" }
+            });
+            input.value = row.value;
+            inputs.set(id, input);
+            if (row.external) {
+              input.readOnly = true;
+              return;
+            }
+            const set = (value) => {
+              if (row.key.startsWith("profile:"))
+                draft.profiles.find((p) => "profile:" + p.id === row.key).trigger = value;
+              else draft[row.key] = value;
+              refresh();
+            };
+            input.oninput = () => set(input.value);
+            const old = original.get(row.key) || "";
+            if (old !== row.value)
+              button(holder, t2("\u6062\u590D", "Undo"), () => {
+                input.value = old;
+                set(old);
+              });
+            if (row.key !== "aliasSeparator")
+              button(holder, t2("\u6E05\u7A7A", "Clear"), () => {
+                input.value = "";
+                set("");
+                input.focus();
+              });
+          };
+          const refresh = () => {
+            const conflicts = triggerPairs(draft, plugin.otherSettings());
+            const ids = /* @__PURE__ */ new Set();
+            for (const pair of conflicts)
+              for (const row of pair) {
+                show(row);
+                ids.add((row.external ? "other:" : "") + row.key);
+              }
+            for (const [id, input] of inputs)
+              input.setAttribute("aria-invalid", String(ids.has(id)));
+            let msg = conflicts.map(
+              (pair) => pair.map(
+                (r) => (r.external ? t2("\u53E6\u4E00\u7248\u672C \xB7 ", "Other version \xB7 ") : "") + t2(...r.name) + "\u300C" + r.value + "\u300D"
+              ).join(" \u2194 ")
+            ).join("\n");
+            try {
+              validTriggers(draft, plugin.otherSettings());
+              for (const k of ["pagePrev", "pageNext"]) {
+                const x = draft[k];
+                if (x && (!/^\S$/u.test(x) || ["/", draft.aliasSeparator].some(
+                  (v) => fold(x, draft.dualTriggers) === fold(v, draft.dualTriggers)
+                ))) {
+                  show(triggerRows(draft).find((row) => row.key === k));
+                  throw Error(
+                    t2(
+                      "\u7FFB\u9875\u952E\u987B\u4E3A\u5355\u4E2A\u5B57\u7B26\uFF0C\u4E0D\u80FD\u4F7F\u7528\u8DEF\u5F84\u6216\u522B\u540D\u5206\u9694\u7B26\u3002",
+                      "Choose one page character other than a path or alias separator."
+                    )
+                  );
+                }
+              }
+            } catch (e) {
+              msg ||= e.message;
+            }
+            save.disabled = !!msg;
+            status.setText(
+              msg || t2("\u5DF2\u89E3\u51B3\uFF0C\u4FDD\u5B58\u540E\u751F\u6548\u3002", "Resolved. Save to apply.")
+            );
+            status.classList.toggle("is-ok", !msg);
+            return !msg;
+          };
+          for (const row of triggerRows(draft))
+            if (original.get(row.key) !== row.value) show(row);
+          refresh();
+          trackIME(el);
+          el.onkeydown = (e) => {
+            if (e.key === "Enter" && !e.defaultPrevented && !imeKey(e) && !e.repeat && e.target.tagName === "INPUT") {
+              e.preventDefault();
+              if (!save.disabled) save.click();
+            }
+          };
+        }
+      }
+      new Resolve(plugin.app).open();
+      return true;
+    }
+    module2.exports = { editConflict };
+  }
+});
+
+// src/updates.js
+var require_updates = __commonJS({
+  "src/updates.js"(exports2, module2) {
+    var { Modal, Notice: Notice2 } = require("obsidian");
+    var { t: t2 } = require_language();
+    var { enabled: enabled2 } = require_features();
+    var changes = {
+      "1.3.3": {
+        date: "2027-01-02",
+        summary: [
+          "\u5148\u641C\u5206\u7EC4\uFF0C\u518D\u6279\u91CF\u9009\u62E9\u5305\u542B\u8FD9\u4E9B\u5206\u7EC4\u7684\u6765\u6E90\u7B14\u8BB0\u3002",
+          "Find groups across notes, then select matching sources in bulk."
+        ],
+        rowHotkeys: true,
+        items: [
+          [
+            "\u7B5B\u9009\u5E76\u591A\u9009",
+            "Filter and select",
+            "\u5728\u81EA\u5B9A\u4E49\u641C\u7D22\u4E2D\u9009\u62E9\u300C\u6307\u5B9A\u5206\u7EC4\u300D\uFF0C\u8F93\u5165\u5206\u7EC4\u540D\u6216\u522B\u540D\uFF0C\u518D\u6309\u7B14\u8BB0\u540D\u6216\u8DEF\u5F84\u7B5B\u9009\u3002\u5168\u9009\u53EA\u52FE\u9009\u7B5B\u9009\u7ED3\u679C\uFF0C\u5207\u6362\u641C\u7D22\u8BCD\u4F1A\u4FDD\u7559\u5DF2\u9009\u9879\u3002",
+            "Choose Selected groups in Custom search. Search by group or alias, then filter by note or path. Select all affects only matches. Selections persist across filters."
+          ],
+          [
+            "\u9884\u89C8\u4E0E\u8DEF\u5F84",
+            "Preview and paths",
+            "\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91 \u2192 \u5019\u9009\u4E0E\u9884\u89C8\u300D\u6253\u5F00\u5C55\u5F00\uFF0C\u6309\u9700\u5F00\u542F\u624B\u52A8\u7F29\u653E\u3002\u53EF\u7F16\u8F91\u7D20\u6750\u6309\u7F16\u8F91\u3001\u5C55\u5F00\u3001\u5220\u9664\u6392\u5217\u3002\u8DEF\u5F84\u4E2D\u56DE\u8F66\u6216 \u2192 \u8FDB\u5165\uFF0CShift+\u56DE\u8F66\u591A\u9009\u3002",
+            "Enable Preview under Controls \u2192 Results and preview, then optionally enable zoom. Editable snippets show Edit, Expand, Delete. Enter or Right opens a location. Shift+Enter marks several."
+          ],
+          [
+            "\u6279\u91CF\u6807\u7B7E",
+            "Bulk tagging",
+            "\u672A\u7D22\u5F15\u65F6\u77ED\u6682\u7B49\u5F85\u518D\u68C0\u67E5\u3002\u8DF3\u8FC7\u7684\u7B14\u8BB0\u6309\u539F\u56E0\u5217\u51FA\uFF0C\u4E0D\u8986\u76D6\u5F02\u5E38\u5C5E\u6027\u6216\u6B63\u6587\u3002",
+            "Retry pending metadata and see skipped notes by reason. Malformed properties and inline tags are left untouched."
+          ],
+          [
+            "\u4ECE 1.3.2 \u5347\u7EA7",
+            "Upgrading from 1.3.2",
+            "Ctrl/\u2318+Shift+E\u3001B \u6539\u4E3A\u81EA\u9009\uFF0C\u5DF2\u6709\u5206\u914D\u4FDD\u7559\u3002\u4E0B\u65B9\u6309\u94AE\u53EF\u67E5\u770B\u51B2\u7A81\u5E76\u8BBE\u7F6E\u3002\u5F00\u542F\u5220\u9664\u786E\u8BA4\u540E\u9700\u5206\u4E24\u6B21\u6309 Enter\u3002",
+            "Ctrl/Cmd+Shift+E and B are opt-in. Existing bindings stay intact. Check conflicts and assign below. With deletion confirmation on, press Enter twice separately."
+          ]
+        ]
+      },
+      "1.3.3-rc.2": {
+        summary: [
+          "\u81EA\u5B9A\u4E49\u641C\u7D22\u53EF\u9009\u591A\u7BC7\u7B14\u8BB0\u3001\u591A\u4E2A\u5206\u7EC4\u3002\u5C55\u5F00\u9884\u89C8\u5DF2\u79FB\u5230\u300C\u5019\u9009\u4E0E\u9884\u89C8\u300D\u3002",
+          "Search selected notes or groups together. Preview now lives under Results and preview."
+        ],
+        rowHotkeys: true,
+        items: [
+          [
+            "\u7EC4\u5408\u641C\u7D22\u8303\u56F4",
+            "Combine search scopes",
+            "\u5728\u81EA\u5B9A\u4E49\u65B9\u6848\u4E2D\u9009\u62E9\u300C\u6307\u5B9A\u6765\u6E90\u7B14\u8BB0\u300D\u6216\u300C\u6307\u5B9A\u5206\u7EC4\u300D\uFF0C\u53EF\u7EE7\u7EED\u6DFB\u52A0\u5DF2\u542F\u7528\u7684\u7B14\u8BB0\uFF0C\u6216\u8DE8\u7B14\u8BB0\u6DFB\u52A0\u5206\u7EC4\u3002\u5B50\u5206\u7EC4\u81EA\u52A8\u5305\u542B\u3002\u591A\u7BC7\u7ED3\u679C\u7684\u6807\u9898\u4E5F\u6807\u660E\u51FA\u5904\u3002",
+            "Add enabled notes or groups across notes to a custom profile. Groups include their children. Headings now show the source in multi-note results."
+          ],
+          [
+            "\u9884\u89C8\u4E0E\u8DEF\u5F84",
+            "Preview and paths",
+            "\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91 \u2192 \u5019\u9009\u4E0E\u9884\u89C8\u300D\u6253\u5F00\u5C55\u5F00\uFF0C\u6309\u9700\u5F00\u542F\u624B\u52A8\u7F29\u653E\u3002\u53EF\u7F16\u8F91\u7D20\u6750\u6309\u7F16\u8F91\u3001\u5C55\u5F00\u3001\u5220\u9664\u6392\u5217\u3002\u8DEF\u5F84\u4E2D\u56DE\u8F66\u6216 \u2192 \u8FDB\u5165\uFF0CShift+\u56DE\u8F66\u591A\u9009\u3002",
+            "Enable Preview under Controls \u2192 Results and preview, then optionally enable zoom. Editable snippets show Edit, Expand, Delete. Enter or Right opens a location. Shift+Enter marks several."
+          ],
+          [
+            "\u6279\u91CF\u6807\u7B7E",
+            "Bulk tagging",
+            "\u672A\u7D22\u5F15\u65F6\u77ED\u6682\u7B49\u5F85\u518D\u68C0\u67E5\u3002\u8DF3\u8FC7\u7684\u7B14\u8BB0\u6309\u539F\u56E0\u5217\u51FA\uFF0C\u4E0D\u8986\u76D6\u5F02\u5E38\u5C5E\u6027\u6216\u6B63\u6587\u3002",
+            "Retry pending metadata and see skipped notes by reason. Malformed properties and inline tags are left untouched."
+          ],
+          [
+            "\u4ECE 1.3.2 \u5347\u7EA7",
+            "Upgrading from 1.3.2",
+            "Ctrl/\u2318+Shift+E\u3001B \u6539\u4E3A\u81EA\u9009\uFF0C\u5DF2\u6709\u5206\u914D\u4FDD\u7559\u3002\u4E0B\u65B9\u6309\u94AE\u53EF\u67E5\u770B\u51B2\u7A81\u5E76\u8BBE\u7F6E\u3002\u5F00\u542F\u5220\u9664\u786E\u8BA4\u540E\u9700\u5206\u4E24\u6B21\u6309 Enter\u3002",
+            "Ctrl/Cmd+Shift+E and B are opt-in. Existing bindings stay intact. Check conflicts and assign below. With deletion confirmation on, press Enter twice separately."
+          ]
+        ]
+      },
+      "1.3.3-rc.1": {
+        summary: [
+          "\u641C\u7D22\u548C Tab \u586B\u5199\u7167\u65E7\u3002\u65E7\u7F16\u8F91\u3001\u7ED1\u952E\u5FEB\u6377\u952E\u5DF2\u6539\u4E3A\u81EA\u9009\u3002",
+          "Search and Tab filling are unchanged. Edit and Bind shortcuts are now opt-in."
+        ],
+        rowHotkeys: true,
+        items: [
+          [
+            "\u627E\u56DE\u539F\u6765\u7684\u5FEB\u6377\u952E",
+            "Restore your shortcuts",
+            "\u7F16\u8F91\u548C\u7ED1\u952E\u4E0D\u518D\u56FA\u5B9A\u5360\u7528 Ctrl/\u2318+Shift+E \u6216 B\u3002\u5DF2\u6709\u5206\u914D\u4FDD\u7559\u3002\u70B9\u4E0B\u65B9\u6309\u94AE\u68C0\u67E5\u51B2\u7A81\uFF0C\u518D\u6309\u9700\u5206\u914D\u3002\u7ED1\u952E\u9700\u5148\u5F00\u542F\u5BF9\u5E94\u529F\u80FD\u3002",
+            "Ctrl/Cmd+Shift+E and Ctrl/Cmd+Shift+B are no longer reserved. Existing assignments stay in place. Check for conflicts below before assigning keys. Enable binding to use Bind."
+          ],
+          [
+            "\u64CD\u4F5C\u4E0E\u5220\u9664",
+            "Actions and deletion",
+            "\u6309 \u2192 \u8FDB\u5165\u64CD\u4F5C\uFF0C\u2190 \u2192 \u9009\u62E9\uFF0CEsc \u8FD4\u56DE\u3002\u5F00\u542F\u5220\u9664\u786E\u8BA4\u65F6\uFF0C\u9009\u4E2D\u5220\u9664\u540E\u5206\u4E24\u6B21\u6309 Enter\u3002\u5207\u6362\u64CD\u4F5C\u4F1A\u53D6\u6D88\u5F85\u786E\u8BA4\u3002\u5173\u95ED\u786E\u8BA4\u65F6\u4ECD\u53EA\u9700\u4E00\u6B21\u3002",
+            "Press \u2192 to open actions, \u2190 or \u2192 to choose, and Esc to return. With confirmation on, press Enter twice separately to delete. Changing actions cancels confirmation. With it off, one press still deletes."
+          ],
+          [
+            "\u9884\u89C8\u548C\u516C\u5F0F",
+            "Preview and formulas",
+            "\u5C55\u5F00\u4E0E\u624B\u52A8\u7F29\u653E\u9ED8\u8BA4\u5173\u95ED\uFF0C\u53EF\u5728\u9AD8\u7EA7\u529F\u80FD\u5F00\u542F\u3002\u5C55\u5F00\u540E Tab \u5207\u6362\u6E32\u67D3\u3001\u6E90\u7801\u548C\u516C\u5F0F\u9002\u5BBD\uFF0CEnter \u63D2\u5165\u539F\u6587\u3002\u79FB\u52A8\u7AEF\u53EF\u628A\u4E0A\u4E00\u5904\u3001\u4E0B\u4E00\u5904\u547D\u4EE4\u6DFB\u52A0\u5230\u7F16\u8F91\u5DE5\u5177\u680F\u3002",
+            "Preview and manual zoom start off in Advanced. In preview, Tab switches between rendered, source and fit for formulas. Enter inserts the original. On mobile, add the previous and next field commands to your toolbar."
+          ],
+          [
+            "\u8303\u56F4\u4E0E\u51FA\u5904",
+            "Scope and originals",
+            "\u9ED8\u8BA4 // \u641C\u5185\u5BB9\uFF0C//@ \u627E\u7B14\u8BB0\u6216\u6587\u4EF6\u5939\uFF0C\u9009\u5B9A\u7B14\u8BB0\u540E\u6309 Enter \u641C\u5185\u5BB9\u3002\u4FEE\u6539\u591A\u7BC7\u7B14\u8BB0\u4E2D\u7684\u76F8\u540C\u7D20\u6750\u65F6\uFF0C\u5148\u9009\u5177\u4F53\u51FA\u5904\uFF0C\u4E0D\u6539\u53D8\u641C\u7D22\u8303\u56F4\u3002",
+            "By default, // searches content and //@ finds notes or folders. Press Enter on a note to search within it. To change a duplicate, choose its original without changing the search scope."
+          ]
+        ]
+      },
+      "1.3.3-beta.10": {
+        summary: [
+          "\u5019\u9009\u64CD\u4F5C\u6539\u7528 \u2190 \u2192 \u5207\u6362\uFF0C\u9884\u89C8\u4ECD\u7528 Tab \u5207\u6362\u89C6\u56FE\u3002",
+          "Move between actions with \u2190 \u2192. Tab still switches preview views."
+        ],
+        items: [
+          [
+            "\u5019\u9009\u64CD\u4F5C",
+            "Row actions",
+            "\u6309 \u2192 \u9009\u4E2D\u9996\u9879\uFF0C\u672B\u9879\u6309 \u2192 \u505C\u7559\u3002\u9996\u9879\u6309 \u2190 \u6216\u968F\u65F6\u6309 Esc \u8FD4\u56DE\u5019\u9009\u3002\u4ECD\u53EF\u7528 Tab \u548C Shift+Tab \u5FAA\u73AF\u3002",
+            "Right selects the first action and stops at the last. Left at the first action or Esc returns to results. Tab and Shift+Tab still cycle."
+          ]
+        ]
+      },
+      "1.3.3-beta.9": {
+        summary: [
+          "\u7528 \u2192 \u6253\u5F00\u64CD\u4F5C\uFF0CTab \u5207\u6362\uFF0CEnter \u786E\u8BA4\u3002",
+          "Open actions with \u2192, cycle with Tab and confirm with Enter."
+        ],
+        items: [
+          [
+            "\u5019\u9009\u64CD\u4F5C",
+            "Row actions",
+            "\u2190 \u6216 Esc \u9010\u5C42\u8FD4\u56DE\u3002\u53EF\u7F16\u8F91\u6807\u9898\u6309 Enter \u8FDB\u5165\uFF0C\u6309 \u2192 \u7BA1\u7406\u3002",
+            "\u2190 or Esc goes back one level. Enter opens a group and \u2192 manages it."
+          ],
+          [
+            "\u6309\u9700\u5C55\u5F00",
+            "Optional preview",
+            "\u5728\u9AD8\u7EA7\u529F\u80FD \u2192 \u5C55\u5F00\u9884\u89C8\u4E2D\u542F\u7528\u3002Tab \u5207\u6362\u6E32\u67D3\u3001\u6E90\u7801\u548C\u9002\u5BBD\u3002\u624B\u52A8\u7F29\u653E\u72EC\u7ACB\u5F00\u542F\uFF0C\u539F\u6709\u5FEB\u6377\u952E\u4FDD\u7559\u3002",
+            "Enable Preview in Advanced. Tab switches between rendered, source and fit. Manual zoom is optional. Assigned hotkeys are retained."
+          ]
+        ]
+      },
+      "1.3.3-beta.8": {
+        summary: [
+          "\u952E\u76D8\u64CD\u4F5C\u53EA\u4F5C\u7528\u4E8E\u5F53\u524D\u5C42\uFF0C\u7F16\u8F91\u548C\u7ED1\u952E\u5FEB\u6377\u952E\u6539\u7531 Obsidian \u7BA1\u7406\u3002",
+          "Keys act on the current layer. Obsidian manages Edit and Bind hotkeys."
+        ],
+        items: [
+          [
+            "\u5019\u9009\u64CD\u4F5C",
+            "Result actions",
+            "\u7F16\u8F91\u548C\u7ED1\u952E\u9ED8\u8BA4\u672A\u5206\u914D\uFF0C\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u6309\u9700\u8BBE\u7F6E\u3002\u539F\u6709\u89E6\u53D1\u7B26\u548C\u81EA\u5B9A\u4E49\u7ED1\u5B9A\u4FDD\u7559\u3002",
+            "Edit and Bind start unassigned. Set them in Hotkeys. Existing triggers and custom bindings are retained."
+          ],
+          [
+            "\u8F93\u5165\u4E0E\u9884\u89C8",
+            "Typing and preview",
+            "\u7EC4\u5B57\u65F6\u6309\u952E\u4EA4\u7ED9\u8F93\u5165\u6CD5\u3002\u9884\u89C8\u4E2D\u76F4\u9009\u6682\u505C\uFF0C\u6309 Esc \u8FD4\u56DE\u539F\u5019\u9009\u3002",
+            "The IME owns composition. Preview pauses direct selection until you return with Esc."
+          ]
+        ]
+      },
+      "1.3.3-beta.7": {
+        summary: [
+          "\u9884\u89C8\u6309\u952E\u6539\u7531 Obsidian \u7BA1\u7406\u3002\u9996\u6B21\u5F00\u542F\u9AD8\u7EA7\u529F\u80FD\u65F6\uFF0C\u53EF\u7528\u793A\u4F8B\u7EC3\u4E60\u3002",
+          "Assign preview hotkeys in Obsidian. Try a sample when enabling advanced tools."
+        ],
+        items: [
+          [
+            "\u9996\u6B21\u542F\u7528\u6F14\u793A",
+            "First-use practice",
+            "\u5F00\u542F\u81EA\u5B9A\u4E49\u641C\u7D22\u3001\u4E34\u65F6\u7D20\u6750\u3001\u591A\u7B14\u8BB0\u641C\u7D22\u6216\u5019\u9009\u7ED1\u952E\u65F6\uFF0C\u9996\u6B21\u663E\u793A\u5BF9\u5E94\u7EC3\u4E60\u3002\u8DF3\u8FC7\u540E\u53EF\u4ECE\u9AD8\u7EA7\u7EC3\u4E60\u91CD\u770B\u3002",
+            "Try a sample when you enable custom search, local snippets, multiple notes or key binding. Skip now and replay from advanced practice."
+          ],
+          [
+            "\u624B\u673A\u8FDE\u7EED\u586B\u5199",
+            "Fill fields on mobile",
+            "\u5728\u8BBE\u7F6E \u2192 \u754C\u9762 \u2192 \u7F16\u8F91\u5668\u5DE5\u5177\u680F\u624B\u52A8\u6DFB\u52A0\u300C\u4E0B\u4E00\u5904\u5360\u4F4D\u7B26\u6216\u5B8C\u6210\u300D\u548C\u300C\u4E0A\u4E00\u5904\u5360\u4F4D\u7B26\u300D\u3002\u586B\u5B8C\u5185\u5C42\u5206\u6BCD\u518D\u70B9\u4E0B\u4E00\u5904\uFF0C\u56DE\u5230\u79EF\u5206\u53D8\u91CF\u3002\u6700\u540E\u4E00\u5904\u518D\u70B9\u4E00\u6B21\u5B8C\u6210\u3002\u975E\u539F\u751F\u754C\u9762\u4E5F\u53EF\u70B9\u5149\u6807\u65C1\u7684\u6309\u94AE\u3002",
+            "In Settings \u2192 Interface \u2192 Editor toolbar, add Next placeholder or finish and Previous placeholder. Advance from a nested denominator to the outer variable. Tap Next on the last field to finish. With native interface off, you can also use the buttons by the caret."
+          ],
+          [
+            "\u4FDD\u7559\u81EA\u5B9A\u4E49\u8BBE\u7F6E",
+            "Keep custom settings",
+            "\u4FEE\u590D\u624B\u52A8\u8BBE\u7F6E\u7684\u65E7\u7248\u5168\u5E93\u89E6\u53D1\u7B26\u5728\u66F4\u65B0\u540E\u88AB\u6E05\u7A7A\u7684\u95EE\u9898\u3002\u72EC\u7ACB\u8BBE\u7F6E\u7A97\u53E3\u4F1A\u5728\u672C\u7A97\u53E3\u521B\u5EFA\u5BFC\u51FA\u6587\u4EF6\u3002",
+            "Manual all-source triggers now survive upgrades. Exports use the window that contains the settings page."
+          ],
+          [
+            "\u7EE7\u7EED\u641C\u7D22",
+            "Keep your place",
+            "\u5207\u6362\u5185\u5BB9\u641C\u7D22\u65B9\u6848\u6216\u6765\u6E90\u65F6\uFF0C\u539F\u7D20\u6750\u4ECD\u5728\u7ED3\u679C\u4E2D\u5C31\u7EE7\u7EED\u9009\u4E2D\u5B83\u3002\u8DEF\u5F84\u548C\u6587\u4EF6\u5939\u540D\u4E0D\u4F1A\u5F53\u4F5C\u6B63\u6587\u641C\u7D22\u8BCD\u30021.16 \u8D77\u8FD8\u53EF\u5728\u547D\u4EE4\u9762\u677F\u641C\u300C\u516C\u5F0F\u300D\u300C\u6807\u9898\u300D\u6216\u300C\u767D\u677F\u300D\u3002",
+            "Switch content profiles or sources without losing a matching snippet. Folder names stay out of content queries. In 1.16 or later, try formula, groups or canvas in the command palette."
+          ],
+          [
+            "\u9884\u89C8\u5FEB\u6377\u952E",
+            "Preview hotkeys",
+            "\u539F\u6709 Alt \u7EC4\u5408\u4E0D\u518D\u9ED8\u8BA4\u751F\u6548\u3002\u524D\u5F80\u300C\u6309\u952E\u4E0E\u7F16\u8F91 \u2192 \u9884\u89C8\u5FEB\u6377\u952E\u300D\u5206\u914D\u5C55\u5F00\u3001\u9002\u5BBD\u3001\u7F29\u653E\u3001\u6E90\u7801\u548C\u8FD4\u56DE\u64CD\u4F5C\u3002Esc \u4ECD\u53EF\u8FD4\u56DE\u3002",
+            "Previous Alt combinations are now opt-in. Assign expand, fit, zoom, source and back under Controls \u2192 Preview hotkeys. Esc still goes back."
+          ],
+          [
+            "\u5B9A\u4F4D\u51B2\u7A81",
+            "Find conflicts",
+            "\u91CD\u590D\u89E6\u53D1\u7B26\u53EF\u5728\u540C\u4E00\u7A97\u53E3\u8C03\u6574\u3002\u9009\u62E9\u6309\u952E\u91CD\u590D\u65F6\uFF0C\u70B9\u64CD\u4F5C\u540D\u79F0\u8DF3\u5230\u5BF9\u5E94\u8F93\u5165\u6846\u3002\u7CFB\u7EDF\u5FEB\u6377\u952E\u51B2\u7A81\u5217\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u4E0B\u3002",
+            "Resolve duplicate triggers together. Click a conflicting selection action to edit its key. Find Obsidian hotkey conflicts in Controls."
+          ],
+          [
+            "\u6309\u952E\u51B2\u7A81\u65F6\u770B\u9875\u811A",
+            "Check the page footer",
+            "\u4F8B\u5982\u628A 1 \u8BBE\u4E3A\u4E0B\u4E00\u9875\u65F6\uFF0C\u641C\u7D22\u6A21\u5F0F\u6309 1 \u7FFB\u9875\u3002\u8FDB\u5165\u9009\u62E9\u6A21\u5F0F\u540E\uFF0C\u5982\u679C 1 \u5DF2\u7528\u4E8E\u76F4\u9009\uFF0C\u5C31\u4F1A\u63D2\u5165\u5BF9\u5E94\u7D20\u6750\u3002\u7528 PgUp \u6216 PgDn \u4ECD\u53EF\u7FFB\u9875\u3002",
+            "If 1 is your next-page key, it turns pages in search mode. In selection mode, a direct binding to 1 wins. PgUp and PgDn still work."
+          ],
+          [
+            "\u89E6\u53D1\u7B26\u53EF\u4EE5\u63A5\u7740\u8F93\u5165",
+            "Keep typing a longer trigger",
+            "\u7FFB\u9875\u5B57\u7B26\u4E0E\u66F4\u957F\u7684\u89E6\u53D1\u7B26\u3001\u8DEF\u5F84\u6216\u522B\u540D\u5206\u9694\u7B26\u91CD\u5408\u65F6\uFF0C\u4F18\u5148\u4FDD\u7559\u8F93\u5165\u3002",
+            "Longer triggers, path separators and alias separators take priority over custom page shortcuts."
+          ],
+          [
+            "\u968F\u65F6\u56DE\u770B",
+            "Revisit these notes",
+            "\u4ECE\u8BBE\u7F6E\u9875\u9876\u90E8\u6253\u5F00\u300C\u66F4\u65B0\u9884\u89C8\u300D\u3002\u5347\u7EA7\u63D0\u793A\u53EA\u51FA\u73B0\u4E00\u6B21\uFF0C\u4E0D\u4F1A\u6253\u65AD\u8F93\u5165\u3002",
+            "Open What\u2019s new at the top of settings. Each upgrade shows a single notification without taking focus."
+          ]
+        ]
+      },
+      "1.3.2": {
+        date: "2026-12-28",
+        summary: [
+          "\u767D\u677F\u5FEB\u6377\u952E\u4FEE\u590D\uFF0C\u5019\u9009\u652F\u6301\u5206\u9875\u3002",
+          "Canvas shortcut fixes and optional pagination."
+        ],
+        items: [
+          [
+            "\u5019\u9009\u7A97\u53E3",
+            "Suggestions",
+            "\u9ED8\u8BA4\u8FDE\u7EED\u6EDA\u52A8\uFF0C\u663E\u793A 6 \u884C\u3002\u53EF\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u8C03\u6574\u884C\u6570\u3001\u542F\u7528\u5206\u9875\u5E76\u6307\u5B9A\u7FFB\u9875\u5B57\u7B26\u3002",
+            "Scroll through six rows by default. In Controls, choose a row count, enable pages and set page shortcuts."
+          ],
+          [
+            "\u66F4\u591A\u64CD\u4F5C",
+            "More actions",
+            "\u6309 \u2192 \u6216\u70B9 \u22EF \u5C55\u5F00\u64CD\u4F5C\uFF0C\u6309 \u2190 \u8FD4\u56DE\uFF0CEsc \u6536\u8D77\u3002",
+            "Press \u2192 or click \u22EF for actions. Step back with \u2190 or close with Esc."
+          ],
+          [
+            "\u767D\u677F",
+            "Canvas",
+            "\u6587\u672C\u5361\u7247\u548C\u7B14\u8BB0\u5361\u7247\u90FD\u53EF\u4EE5\u4ECE\u547D\u4EE4\u9762\u677F\u6216\u5FEB\u6377\u952E\u6253\u5F00\u641C\u7D22\u3002",
+            "Open search from the command palette or a hotkey in text and note cards."
+          ]
+        ]
+      },
+      "1.3.1": {
+        date: "2026-12-16",
+        summary: ["\u547D\u4EE4\u9762\u677F\u4E0E\u767D\u677F\u7126\u70B9\u4FEE\u590D", "Command palette and Canvas focus"],
+        items: [
+          [
+            "\u547D\u4EE4\u9762\u677F",
+            "Command palette",
+            "\u5DF2\u542F\u7528\u7684\u641C\u7D22\u547D\u4EE4\u4FDD\u6301\u53EF\u89C1\u3002\u65B0\u589E\u300C\u6253\u5F00\u7D20\u6750\u7BA1\u7406\u5668\u300D\uFF0C\u4E5F\u80FD\u5728\u6CA1\u6709\u7F16\u8F91\u7B14\u8BB0\u65F6\u4F7F\u7528\u3002",
+            "Enabled searches stay visible. Open the snippet manager even when no note is being edited."
+          ],
+          [
+            "\u767D\u677F\u4E0E\u5FEB\u6377\u952E",
+            "Canvas and hotkeys",
+            "\u5207\u6362\u7126\u70B9\u540E\uFF0C\u641C\u7D22\u53EF\u4EE5\u56DE\u5230\u552F\u4E00\u9009\u4E2D\u7684\u53EF\u7F16\u8F91\u5361\u7247\u3002\u547D\u4EE4\u540D\u79F0\u66F4\u7B80\u77ED\uFF0C\u4FDD\u7559\u539F\u5FEB\u6377\u952E\u3002",
+            "Search can resume in a single selected editable card after focus changes. Shorter command names keep existing hotkeys."
+          ]
+        ]
+      },
+      "1.3.0": {
+        date: "2026-12-15",
+        summary: [
+          "\u591A\u7B14\u8BB0\u641C\u7D22\u3001\u4E34\u65F6\u7D20\u6750\u4E0E\u667A\u80FD\u6392\u5E8F",
+          "Multiple sources, local snippets and smart ranking"
+        ],
+        items: [
+          [
+            "\u6309\u8DEF\u5F84\u67E5\u627E",
+            "Find by path",
+            "\u9ED8\u8BA4\u8F93\u5165 //@ \u6309\u8DEF\u5F84\u3001\u7B14\u8BB0\u540D\u6216\u522B\u540D\u67E5\u627E\u3002\u56DE\u8F66\u8FDB\u5165\u6587\u4EF6\u5939\u6216\u641C\u7D22\u9009\u4E2D\u7B14\u8BB0\uFF0C\u2190 \u8FD4\u56DE\uFF0CCtrl/\u2318 + \u56DE\u8F66\u641C\u7D22\u6574\u4E2A\u76EE\u5F55\u3002",
+            "Use //@ to find paths, note names or aliases. Enter opens a folder or searches a note. Go back with \u2190 or search a folder with Ctrl/Cmd + Enter."
+          ],
+          [
+            "\u4E34\u65F6\u7D20\u6750",
+            "Local snippets",
+            "\u53EF\u4EE5\u53EA\u5728\u5F53\u524D\u7B14\u8BB0\u5185\u590D\u7528\u7D20\u6750\uFF0C\u540C\u4E00\u767D\u677F\u5185\u7684\u5361\u7247\u4E5F\u80FD\u5171\u4EAB\u4E00\u4EFD\u4E34\u65F6\u7D20\u6750\u3002",
+            "Keep snippets in one note or share them across cards on the same Canvas."
+          ],
+          [
+            "\u9AD8\u7EA7\u529F\u80FD",
+            "Advanced features",
+            "\u52A0\u5165\u667A\u80FD\u6392\u5E8F\u3001\u6309\u952E\u9009\u62E9\u3001\u5D4C\u5957\u5360\u4F4D\u7B26\u548C\u5206\u6B65\u7EC3\u4E60\u3002\u5347\u7EA7\u524D\u81EA\u52A8\u5907\u4EFD\u8BBE\u7F6E\uFF0C\u4FDD\u7559\u65E2\u6709\u6765\u6E90\u548C\u89E6\u53D1\u7B26\u3002",
+            "Added smart ranking, keyboard selection, nested fields and guided practice. Upgrades back up settings and preserve sources and triggers."
+          ]
+        ]
+      },
+      "1.2.7": {
+        date: "2026-12-11",
+        summary: [
+          "\u53F3\u952E\u6536\u5F55\u3001\u5408\u5E76\u7F16\u8F91\u4E0E\u591A\u5217\u522B\u79F0\u8868",
+          "Selection capture, editing and multi-column tables"
+        ],
+        items: [
+          [
+            "\u6536\u5F55\u4E0E\u7F16\u8F91",
+            "Capture and edit",
+            "\u9009\u4E2D\u6587\u5B57\u540E\u53F3\u952E\u6536\u5F55\uFF0C\u56DE\u8F66\u4FDD\u5B58\u3002\u7F16\u8F91\u65F6\u53EF\u4E00\u8D77\u4FEE\u6539\u539F\u6587\u3001\u522B\u540D\u548C\u5206\u7EC4\uFF0C\u53E6\u6709\u7CBE\u7B80\u8F93\u5165\u6846\u3002",
+            "Save a selection from its context menu. Edit text, aliases and groups together or use a compact field."
+          ],
+          [
+            "\u8868\u683C\u4E0E\u5206\u7EC4",
+            "Tables and groups",
+            "\u522B\u79F0\u8868\u53EF\u5E76\u6392\u653E\u7F6E\u591A\u7EC4\u5185\u5BB9\u5E76\u5206\u522B\u8BBE\u7F6E\u516C\u5F0F\u9884\u89C8\u3002\u6807\u9898\u53EF\u6539\u540D\u3001\u79FB\u52A8\u6216\u9884\u89C8\u540E\u5220\u9664\uFF0C\u9ED8\u8BA4\u4FDD\u7559\u7D20\u6750\u5E76\u63D0\u5347\u5B50\u6807\u9898\u3002",
+            "Place several alias and content pairs side by side with independent math previews. Rename or move groups and preview deletions. By default, snippets are retained and child headings promoted."
+          ]
+        ]
+      },
+      "1.2.3": {
+        date: "2026-12-10",
+        summary: [
+          "\u652F\u6301\u767D\u677F\u5361\u7247\u4E0E\u5019\u9009\u5220\u9664",
+          "Canvas cards and deletion from search"
+        ],
+        items: [
+          [
+            "\u767D\u677F\u8F93\u5165",
+            "Canvas editing",
+            "\u767D\u677F\u6587\u672C\u5361\u7247\u4E0E\u7B14\u8BB0\u5361\u7247\u652F\u6301\u5B57\u7B26\u89E6\u53D1\u3001\u641C\u7D22\u548C\u5206\u7EC4\u6D4F\u89C8\u3002\u4F7F\u7528\u4E0A\u4E0B\u952E\u9009\u62E9\u65F6\u5149\u6807\u7559\u5728\u539F\u5904\u3002",
+            "Text and note cards gained triggers, search and group browsing. Arrow navigation keeps the caret in place."
+          ],
+          [
+            "\u5220\u9664\u8303\u56F4",
+            "Deletion scope",
+            "\u53EF\u4ECE\u641C\u7D22\u7ED3\u679C\u5220\u9664\u7D20\u6750\u3002\u9ED8\u8BA4\u53EA\u5141\u8BB8\u5220\u9664\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0\u4E2D\u7684\u5185\u5BB9\uFF0C\u53EF\u81EA\u884C\u6269\u5C55\u5230\u6807\u7B7E\u6765\u6E90\u3002",
+            "Delete directly from results. Deletion was limited to the default note unless tagged sources were explicitly enabled."
+          ]
+        ]
+      },
+      "1.2.0": {
+        date: "2026-12-09",
+        summary: [
+          "\u9996\u4E2A\u6B63\u5F0F\u7248\u4E0E\u53CC\u8BED\u5165\u95E8\u7EC3\u4E60",
+          "First release and bilingual practice"
+        ],
+        items: [
+          [
+            "\u641C\u7D22\u4E0E\u63D2\u5165",
+            "Search and insert",
+            "\u4ECE\u81EA\u5DF1\u7684\u7B14\u8BB0\u4E2D\u67E5\u627E\u5E76\u63D2\u5165 LaTeX\u3001\u63D0\u793A\u6846\u548C\u5B8C\u6574\u7684 Markdown \u8868\u683C\u3002\u63D0\u4F9B\u4E2D\u82F1\u6587\u4E94\u6B65\u5165\u95E8\u7EC3\u4E60\u3002",
+            "Find and insert LaTeX, callouts and whole Markdown tables from your notes. Learn the basics in five guided steps in Chinese or English."
+          ]
+        ]
+      }
+    };
+    function versionParts(v) {
+      const m = typeof v === "string" && /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$/.exec(v);
+      return m ? [
+        +m[1],
+        +m[2],
+        +m[3],
+        ["alpha", "beta", "rc", void 0].indexOf(m[4]),
+        Number(m[5] || 0)
+      ] : null;
+    }
+    function newer(current, previous) {
+      const a = versionParts(current), b = versionParts(previous);
+      if (!a || !b) return false;
+      const i = a.findIndex((x, i2) => x !== b[i2]);
+      return i >= 0 && a[i] > b[i];
+    }
+    var UpdatePreview = class extends Modal {
+      constructor(p) {
+        super(p.app);
+        this.plugin = p;
+      }
+      onOpen() {
+        const p = this.plugin, v = p.manifest.version, el = this.contentEl;
+        this.setTitle(t2("\u66F4\u65B0\u9884\u89C8", "What\u2019s new") + " \xB7 " + v);
+        el.addClass("ns-updates");
+        const history = Object.keys(changes).filter((id) => /^\d+\.\d+\.\d+$/.test(id) && newer(v, id)).sort((a, b) => newer(a, b) ? -1 : 1);
+        const targets = /* @__PURE__ */ new Map();
+        if (history.length) {
+          const nav = el.createDiv({ cls: "ns-history-nav" });
+          const home = nav.createEl("button", {
+            attr: { type: "button" },
+            text: t2("\u2191 \u672C\u6B21\u66F4\u65B0", "\u2191 Current")
+          });
+          const clearHighlight = () => el.querySelector(".ns-history-hit")?.classList.remove("ns-history-hit");
+          home.onclick = () => {
+            clearHighlight();
+            el.scrollTop = 0;
+          };
+          const jump = nav.createEl("select", {
+            cls: "dropdown",
+            attr: { "aria-label": t2("\u8DF3\u8F6C\u5230\u6B63\u5F0F\u7248", "Jump to a stable release") }
+          });
+          jump.createEl("option", {
+            text: t2("\u5386\u6B21\u6B63\u5F0F\u7248", "Past releases") + " (" + history.length + ")",
+            attr: { value: "" }
+          });
+          for (const id of history)
+            jump.createEl("option", {
+              text: id + " \xB7 " + changes[id].date,
+              attr: { value: id }
+            });
+          jump.onchange = () => {
+            const target = targets.get(jump.value);
+            clearHighlight();
+            if (target) {
+              el.scrollTop += target.getBoundingClientRect().top - nav.getBoundingClientRect().bottom - 8;
+              target.classList.add("ns-history-hit");
+            }
+            jump.value = "";
+          };
+        }
+        const render = (host, entry) => {
+          for (const [zh, en, body, translation] of entry.items) {
+            const row = host.createDiv({ cls: "ns-change" });
+            row.createEl("strong", { text: t2(zh, en) });
+            row.createDiv({ text: t2(body, translation) });
+          }
+        };
+        if (changes[v]) render(el, changes[v]);
+        else
+          el.createEl("p", {
+            text: t2(
+              "\u6B64\u7248\u672C\u6CA1\u6709\u9644\u5E26\u8BE6\u7EC6\u8BF4\u660E\u3002",
+              "No detailed notes for this version."
+            )
+          });
+        const actions = el.createDiv({ cls: "ns-update-actions" });
+        const action = (label, fn) => {
+          const b = actions.createEl("button", {
+            text: label,
+            attr: { type: "button" }
+          });
+          b.onclick = () => {
+            this.close();
+            fn();
+          };
+          return b;
+        };
+        if (changes[v]?.rowHotkeys) {
+          const { openHotkeys } = require_hotkeys();
+          for (const [key, label] of [
+            ["edit", t2("\u7F16\u8F91\u5FEB\u6377\u952E \u2197", "Edit hotkey \u2197")],
+            ["bind", t2("\u7ED1\u952E\u5FEB\u6377\u952E \u2197", "Bind hotkey \u2197")]
+          ]) {
+            action(label, () => {
+              try {
+                if (!p.settingsTab?.containerEl?.isConnected)
+                  p.app.setting?.open?.();
+                if (openHotkeys(p, p.manifest.id + ":candidate-" + key)) return;
+              } catch {
+              }
+              new Notice2(
+                t2(
+                  "\u8BF7\u5728\u8BBE\u7F6E \u2192 \u5FEB\u6377\u952E\u4E2D\u641C\u7D22 Note Snippets",
+                  "Search for Note Snippets in Settings \u2192 Hotkeys"
+                )
+              );
+            }).dataset.command = "candidate-" + key;
+          }
+        }
+        action(t2("\u6309\u952E\u4E0E\u7F16\u8F91", "Controls"), () => {
+          const ui = p.app.setting;
+          if (p.settingsTab.containerEl?.isConnected) p.settingsTab.show("typing");
+          else if (ui?.openTabById) {
+            p.settingsTab.page = "typing";
+            ui.open();
+            ui.openTabById(p.manifest.id);
+          } else
+            new Notice2(
+              t2(
+                "\u6253\u5F00\u8BBE\u7F6E \u2192 Note Snippets \u2192 \u6309\u952E\u4E0E\u7F16\u8F91",
+                "Open Settings \u2192 Note Snippets \u2192 Controls"
+              )
+            );
+        }).addClass("mod-cta");
+        if (enabled2(p.settings, "custom"))
+          action(
+            t2("\u7EC3\u4E60\u9009\u62E9\u952E", "Practice selection keys"),
+            () => p.openPractice("advanced", "pick")
+          );
+        if (history.length)
+          el.createEl("h3", { text: t2("\u5386\u6B21\u6B63\u5F0F\u7248", "Release history") });
+        for (const id of history) {
+          const entry = changes[id], section = el.createEl("section", { cls: "ns-release" });
+          targets.set(id, section);
+          const head = section.createEl("h4");
+          head.createSpan({ text: id });
+          head.createEl("time", {
+            text: entry.date,
+            attr: { datetime: entry.date }
+          });
+          section.createDiv({ cls: "ns-release-title", text: t2(...entry.summary) });
+          render(section, entry);
+        }
+      }
+      onClose() {
+        this.contentEl.empty();
+        this.plugin.updatePreview = null;
+      }
+    };
+    function showUpdates(p) {
+      if (p.updatePreview) return;
+      p.updatePreview = new UpdatePreview(p);
+      p.updatePreview.open();
+    }
+    function notifyUpgrade(p, previous) {
+      const current = p.manifest.version;
+      if (!newer(current, previous)) return false;
+      const box = document.createDocumentFragment(), label = document.createElement("div"), more = document.createElement("button");
+      label.textContent = p.manifest.name + " \xB7 " + previous + " \u2192 " + current;
+      box.append(label);
+      if (changes[current])
+        box.append(document.createTextNode(t2(...changes[current].summary)));
+      more.textContent = t2("\u66F4\u65B0\u9884\u89C8", "What\u2019s new");
+      more.className = "ns-update-link";
+      box.append(more);
+      const notice = new Notice2(box, 15e3);
+      more.onclick = () => {
+        notice.hide();
+        showUpdates(p);
+      };
+      p.register(() => notice.hide());
+      return true;
+    }
+    module2.exports = { newer, notifyUpgrade, showUpdates, changes };
+  }
+});
+
 // src/settings-view.js
 var require_settings_view = __commonJS({
   "src/settings-view.js"(exports2, module2) {
+    var { imeKey, trackIME } = require_keyboard();
     var { starts } = require_triggers();
     var { setIcon, renderMath, finishRenderMath } = require("obsidian");
     var { t: t2 } = require_language();
@@ -4672,6 +6453,8 @@ var require_settings_view = __commonJS({
           "aria-label": t2("\u8BD5\u641C\u7D20\u6750", "Search snippets"),
           placeholder: t2("\u8F93\u5165\u522B\u540D\u6216\u539F\u6587", "Alias or text"),
           spellcheck: "false",
+          autocapitalize: "off",
+          autocorrect: "off",
           autocomplete: "off"
         }
       });
@@ -4814,8 +6597,9 @@ var require_settings_view = __commonJS({
       input.addEventListener("focus", () => {
         if (input.value === examples[cycle % examples.length]) input.select();
       });
+      trackIME(input);
       input.onkeydown = (e) => {
-        if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey)
+        if (e.defaultPrevented || imeKey(e) || e.ctrlKey || e.metaKey || e.altKey)
           return;
         if (e.key === "Enter" && s.confirmKey !== "space" || e.key === " " && !e.shiftKey && s.confirmKey !== "enter") {
           e.preventDefault();
@@ -4909,7 +6693,14 @@ var require_settings_view = __commonJS({
       const top = root.createDiv({ cls: "ns-top" });
       top.createSpan({ cls: "ns-mark", text: "//" });
       top.createEl("strong", { text: p.manifest.name || "Note Snippets" });
-      top.createSpan({ cls: "ns-version", text: p.manifest.version });
+      const updates = button(
+        top,
+        t2("\u66F4\u65B0\u9884\u89C8", "What\u2019s new"),
+        () => require_updates().showUpdates(p),
+        null,
+        "ns-changes-button"
+      );
+      updates.createSpan({ cls: "ns-version", text: p.manifest.version });
       button(
         top,
         t2("\u5165\u95E8\u7EC3\u4E60", "Guided practice"),
@@ -4948,617 +6739,6 @@ var require__ = __commonJS({
 var require_Sample_snippets = __commonJS({
   "examples/Sample snippets.md"(exports2, module2) {
     module2.exports = "| Snippet alias | Insert text |\r\n| --- | --- |\r\n| difference | \\setminus |\r\n| matrix | \\begin{pmatrix}$0\\end{pmatrix} |\r\n\r\n# Review\r\n- Heading aliases: ;, notes\r\n\r\n> [!NOTE] Review notes\r\n> $0\r\n- Alias: recap\r\n";
-  }
-});
-
-// src/profile-ui.js
-var require_profile_ui = __commonJS({
-  "src/profile-ui.js"(exports2, module2) {
-    var { shortcutButton, describeShortcut } = require_hotkeys();
-    var { starts } = require_triggers();
-    var { Modal, Setting, Notice: Notice2, FuzzySuggestModal } = require("obsidian");
-    var {
-      profiles: profiles2,
-      builtin,
-      keysFor,
-      keyError,
-      sourceIndex,
-      triggerConflict,
-      baseKeys
-    } = require_profiles();
-    var { t: t2 } = require_language();
-    var { section, button, icon, keys, preview } = require_settings_view();
-    var sorts = () => ({
-      smart: t2("\u667A\u80FD\u6392\u5E8F", "Smart"),
-      recent: t2("\u6700\u8FD1\u4F7F\u7528", "Recent"),
-      frequent: t2("\u4F7F\u7528\u9891\u7387", "Frequency"),
-      original: t2("\u7B14\u8BB0\u539F\u5E8F", "Original"),
-      fixed: t2("\u56FA\u5B9A\u952E\u4F4D", "Fixed slots")
-    });
-    function title(p) {
-      return p.name || (p.id === "browse" ? t2("\u5206\u7EC4\u6D4F\u89C8", "Groups") : t2("\u65E5\u5E38\u641C\u7D22", "Search"));
-    }
-    function choose(el, name, opts, val, fn) {
-      return new Setting(el).setName(name).addDropdown((d) => {
-        for (const [key, label] of Object.entries(opts)) d.addOption(key, label);
-        d.setValue(val).onChange(fn);
-      });
-    }
-    function edit(el, name, val, fn, hint = "") {
-      return new Setting(el).setName(name).addText(
-        (b) => b.setValue(String(val ?? "")).setPlaceholder(hint).onChange((v) => fn(v.trim()))
-      );
-    }
-    function keyFields(el, keys2) {
-      const labels = {
-        toggle: t2("\u5207\u6362\u641C\u7D22\u4E0E\u9009\u62E9", "Switch mode"),
-        next: t2("\u4E0B\u4E00\u6761", "Next"),
-        prev: t2("\u4E0A\u4E00\u6761", "Previous"),
-        accept: t2("\u786E\u8BA4", "Accept"),
-        edit: t2("\u7F16\u8F91", "Edit"),
-        back: t2("\u4E0A\u4E00\u7EA7", "Parent"),
-        open: t2("\u8FDB\u5165\u5206\u7EC4", "Open group"),
-        direct: t2("\u76F4\u9009\u952E\uFF08\u4F9D\u6B21\u586B\u5199\uFF09", "Direct keys in order")
-      };
-      el.createEl("p", {
-        text: t2(
-          "\u9009\u62E9\u6A21\u5F0F\u4E0B\u6BCF\u9879\u586B\u4E00\u4E2A\u5B57\u7B26\u6216 Tab\u3002\u7559\u7A7A\u505C\u7528\u3002\u65B9\u5411\u952E\u548C\u539F\u786E\u8BA4\u952E\u4ECD\u6709\u6548\u3002",
-          "One character or Tab for each action. Blank disables it. Arrow keys and normal confirmation still work."
-        )
-      });
-      const grid = el.createDiv({ cls: "ns-keyfields" });
-      const warning = el.createDiv({ cls: "ns-error", attr: { role: "status" } });
-      const check = () => {
-        const e = keyError(keys2);
-        warning.hidden = !e;
-        warning.setText(
-          e === "duplicate" ? t2(
-            "\u6709\u6309\u952E\u91CD\u590D\uFF0C\u8BF7\u68C0\u67E5\u76F4\u9009\u952E\u548C\u5176\u4ED6\u64CD\u4F5C\u3002",
-            "Check for conflicts with direct keys."
-          ) : e ? t2(
-            "\u6BCF\u9879\u7528\u5355\u4E2A\u5B57\u7B26\u6216 Tab\uFF0C\u76F4\u9009\u952E\u6700\u591A 26 \u4E2A\u3002",
-            "Use one character or Tab, up to 26 direct keys."
-          ) : ""
-        );
-      };
-      for (const [k, label] of Object.entries(labels)) {
-        const row = edit(grid, label, keys2[k], (v) => {
-          keys2[k] = v;
-          check();
-        });
-        row.settingEl.querySelector("input").setAttribute("aria-label", label);
-        if (k === "direct") row.settingEl.addClass("ns-wide");
-      }
-      check();
-    }
-    function warnKeys(keys2) {
-      const error = keyError(keys2);
-      if (error)
-        new Notice2(
-          error === "duplicate" ? t2(
-            "\u6309\u952E\u91CD\u590D\uFF0C\u8BF7\u4E3A\u4E0D\u540C\u64CD\u4F5C\u5206\u914D\u4E0D\u540C\u6309\u952E",
-            "Each key may have only one action"
-          ) : t2(
-            "\u6BCF\u9879\u7528\u4E00\u4E2A\u5B57\u7B26\u6216 Tab\uFF0C\u76F4\u9009\u952E\u6700\u591A 26 \u4E2A",
-            "Use one character or Tab and at most 26 direct keys"
-          )
-        );
-      return !!error;
-    }
-    function details(el, label, open = false) {
-      const d = el.createEl("details", { cls: "ns-details" });
-      d.open = open;
-      d.createEl("summary", { text: label });
-      return d;
-    }
-    var SlotPicker = class extends FuzzySuggestModal {
-      constructor(app, list, cb) {
-        super(app);
-        this.list = list;
-        this.cb = cb;
-        this.setPlaceholder(t2("\u641C\u7D22\u7D20\u6750\u6216\u522B\u540D", "Find a snippet or alias"));
-      }
-      getItems() {
-        return this.list;
-      }
-      getItemText(e) {
-        return [e.alias, e.body, e.source.path, e.path.join("/")].filter(Boolean).join("  \xB7  ");
-      }
-      onChooseItem(e) {
-        this.cb(e);
-      }
-    };
-    var ProfileModal = class extends Modal {
-      constructor(tab, data, global = false) {
-        super(tab.app);
-        this.tab = tab;
-        this.plugin = tab.plugin;
-        this.global = global;
-        this.p = JSON.parse(JSON.stringify(data));
-        this.advanced = false;
-      }
-      onOpen() {
-        this.modalEl.addClass("ns-profile");
-        this.setTitle(
-          this.global ? t2("\u901A\u7528\u9009\u62E9\u6309\u952E", "Selection keys") : title(this.p)
-        );
-        this.draw();
-      }
-      draw() {
-        const el = this.contentEl, p = this.p, s = this.plugin.settings, core = builtin.includes(p.id);
-        el.empty();
-        const redraw = () => {
-          this.advanced = !!el.querySelector("details[open]");
-          this.draw();
-        };
-        if (this.global) {
-          keyFields(el, p);
-          this.footer();
-          return;
-        }
-        this.summary = el.createDiv({ cls: "ns-flow" });
-        el.oninput = () => queueMicrotask(() => this.refreshSummary());
-        this.refreshSummary();
-        if (!core) {
-          edit(el, t2("\u65B9\u6848\u540D\u79F0", "Name"), p.name, (v) => p.name = v);
-          edit(
-            el,
-            t2("\u89E6\u53D1\u5B57\u7B26", "Trigger"),
-            p.trigger,
-            (v) => p.trigger = v,
-            t2("\u7559\u7A7A\u4EC5\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E", "Blank for command only")
-          ).setDesc(
-            t2(
-              "\u4FDD\u5B58\u540E\u5728\u65B9\u6848\u65C1\u8BBE\u7F6E\u5FEB\u6377\u952E\u3002",
-              "After saving, use Set hotkey beside the profile."
-            )
-          );
-          choose(
-            el,
-            t2("\u7D20\u6750\u6765\u6E90", "Source"),
-            {
-              all: t2("\u5168\u90E8\u5DF2\u542F\u7528\u6765\u6E90", "All enabled sources"),
-              default: t2("\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0", "Default note"),
-              file: t2("\u6307\u5B9A\u6765\u6E90\u7B14\u8BB0", "Source note"),
-              group: t2("\u6307\u5B9A\u5206\u7EC4", "Group"),
-              local: t2("\u4EC5\u672C\u7BC7", "This note only")
-            },
-            p.source,
-            (v) => {
-              p.source = v;
-              p.slots = [];
-              redraw();
-            }
-          );
-          if (["file", "group"].includes(p.source)) {
-            const files = [...this.plugin.sources.keys()].map((f) => f.path);
-            const options = Object.fromEntries(files.map((f) => [f, f]));
-            choose(
-              el,
-              t2("\u6765\u6E90\u7B14\u8BB0", "Note"),
-              {
-                "": t2("\u8BF7\u9009\u62E9\u5DF2\u542F\u7528\u7684\u6765\u6E90", "Choose an enabled source"),
-                ...options
-              },
-              p.file || "",
-              (v) => {
-                p.file = v;
-                p.group = "";
-                p.slots = [];
-                redraw();
-              }
-            );
-            if (p.source === "group") {
-              const names = this.plugin.index.headings.filter((e) => e.source.path === p.file).map((e) => e.path.join("/"));
-              choose(
-                el,
-                t2("\u5206\u7EC4\u53CA\u5176\u5B50\u5206\u7EC4", "Group and children"),
-                {
-                  "": t2("\u9009\u62E9\u5206\u7EC4", "Select group"),
-                  ...Object.fromEntries(names.map((n) => [n, n]))
-                },
-                p.group || "",
-                (v) => {
-                  p.group = v;
-                  p.slots = [];
-                  redraw();
-                }
-              );
-            }
-          }
-        }
-        const orders = sorts();
-        if (core || p.source === "local") delete orders.fixed;
-        if (!orders[p.sort]) p.sort = "smart";
-        choose(el, t2("\u6392\u5E8F", "Sort by"), orders, p.sort, (v) => {
-          p.sort = v;
-          redraw();
-        });
-        choose(
-          el,
-          t2("\u6253\u5F00\u540E", "Start in"),
-          {
-            search: t2("\u76F4\u63A5\u8F93\u5165\u641C\u7D22\u8BCD", "Search"),
-            pick: t2("\u9009\u62E9\u6A21\u5F0F", "Selection mode")
-          },
-          p.mode,
-          (v) => p.mode = v
-        );
-        const adv = details(
-          el,
-          t2("\u66F4\u591A\u8BBE\u7F6E\u4E0E\u72EC\u7ACB\u6309\u952E", "More options and keys"),
-          this.advanced
-        );
-        edit(
-          adv,
-          t2("\u6700\u591A\u663E\u793A\u6761\u6570\uFF080 \u4E0D\u9650\uFF09", "Maximum results (0 for all)"),
-          p.limit || 0,
-          (v) => p.limit = Number(v)
-        );
-        new Setting(adv).setName(t2("\u6CBF\u7528\u901A\u7528\u6309\u952E", "Inherit selection keys")).addToggle(
-          (x) => x.setValue(!p.keys).onChange((v) => {
-            p.keys = v ? void 0 : keysFor(s, p);
-            redraw();
-          })
-        );
-        if (p.keys) keyFields(adv, p.keys);
-        if (p.sort === "fixed") {
-          const list = sourceIndex(this.plugin.index, [], p, s).entries;
-          const specs = keysFor(s, p).direct;
-          p.slots ??= [];
-          const block = el.createDiv({ cls: "ns-slots" });
-          el.insertBefore(block, adv);
-          if (!list.length) {
-            block.createEl("p", {
-              text: t2(
-                p.source === "group" ? "\u5148\u9009\u62E9\u4E0A\u65B9\u7684\u6765\u6E90\u4E0E\u5206\u7EC4\u3002\u9700\u8981\u81F3\u5C11\u4E00\u6761\u53EF\u7ED1\u5B9A\u7D20\u6750\u3002" : "\u5F53\u524D\u6765\u6E90\u6CA1\u6709\u53EF\u7ED1\u5B9A\u7684\u7D20\u6750\u3002\u8BF7\u66F4\u6362\u6765\u6E90\u6216\u5148\u6536\u5F55\u7D20\u6750\u3002",
-                "Choose a source with at least one snippet. For a group, select both note and group."
-              )
-            });
-            this.footer();
-            return;
-          }
-          const top = section(block, t2("\u7ED1\u5B9A\u7D20\u6750", "Bind snippets"));
-          button(
-            top,
-            t2(
-              p.source === "group" ? "\u6309\u5206\u7EC4\u987A\u5E8F\u586B\u7A7A\u4F4D" : "\u6309\u7B14\u8BB0\u987A\u5E8F\u586B\u7A7A\u4F4D",
-              "Fill empty slots"
-            ),
-            () => {
-              const used = new Set(p.slots.filter(Boolean));
-              const free = list.filter((e) => !used.has(e.key));
-              for (let i = 0; i < specs.length && free.length; i++)
-                if (!p.slots[i]) p.slots[i] = free.shift().key;
-              redraw();
-            },
-            "list-plus",
-            "ns-link"
-          );
-          block.createDiv({
-            cls: "ns-help",
-            text: t2(
-              "\u70B9\u952E\u4F4D\u9009\u7D20\u6750\uFF0C\xD7 \u53EA\u89E3\u9664\u7ED1\u5B9A\u3002\u4FDD\u5B58\u540E\u751F\u6548\u3002",
-              "Click a slot to choose a snippet. \xD7 unbinds it. Save to apply."
-            )
-          });
-          const grid = block.createDiv({ cls: "ns-matrix" });
-          for (const [i, key] of Array.from(specs).entries()) {
-            const entry = list.find((x) => x.key === p.slots[i]);
-            const cell = grid.createDiv({ cls: "ns-cell" });
-            const assign = button(
-              cell,
-              "",
-              () => new SlotPicker(this.app, list, (x) => {
-                p.slots[i] = x.key;
-                redraw();
-              }).open()
-            );
-            keys(assign, [key.toUpperCase()]);
-            const val = assign.createSpan();
-            if (entry) {
-              assign.title = entry.body;
-              preview(val, entry);
-            } else if (p.slots[i]) val.setText(t2("\u91CD\u65B0\u7ED1\u5B9A", "Reassign"));
-            else {
-              icon(val, "plus");
-              assign.classList.add("is-empty");
-            }
-            assign.setAttribute(
-              "aria-label",
-              key.toUpperCase() + " \xB7 " + (entry?.alias || entry?.body || t2("\u7ED1\u5B9A", "Assign"))
-            );
-            if (p.slots[i]) {
-              const unbind = button(
-                cell,
-                "",
-                () => {
-                  p.slots[i] = null;
-                  redraw();
-                },
-                "x",
-                "ns-icon-btn"
-              );
-              unbind.setAttribute("aria-label", t2("\u89E3\u7ED1 ", "Clear ") + key);
-            }
-          }
-          const refresh = button(
-            block,
-            t2("\u6309\u952E\u6709\u53D8\u5316\uFF0C\u5237\u65B0\u9762\u677F", "Refresh changed keys"),
-            redraw,
-            "refresh-cw",
-            "ns-link"
-          );
-          refresh.hidden = true;
-          adv.addEventListener(
-            "input",
-            () => queueMicrotask(() => {
-              refresh.hidden = keysFor(s, p).direct === specs;
-            })
-          );
-        }
-        this.footer();
-      }
-      refreshSummary() {
-        const el = this.summary, p = this.p;
-        el.empty();
-        const first = p.trigger && this.plugin.settings.characterTriggers ? p.trigger : t2("\u547D\u4EE4", "Command");
-        keys(el, [first]);
-        icon(el, "arrow-right");
-        el.createSpan({
-          text: p.source === "quick" ? t2("\u9ED8\u8BA4\u4E0E\u4E34\u65F6\u7D20\u6750", "Default + local") : p.source === "group" ? p.group || t2("\u6307\u5B9A\u5206\u7EC4", "Group") : p.source === "local" ? t2("\u672C\u7BC7", "This note") : p.source === "file" ? p.file || t2("\u6765\u6E90\u7B14\u8BB0", "Source note") : p.source === "default" ? t2("\u9ED8\u8BA4\u7B14\u8BB0", "Default note") : p.id === "browse" ? t2("\u5206\u7EC4", "Groups") : t2("\u5168\u90E8\u7D20\u6750", "All snippets")
-        });
-        icon(el, "arrow-right");
-        el.createSpan({
-          text: p.mode === "pick" ? t2("\u6309\u952E\u9009\u62E9", "Select by key") : t2("\u8F93\u5165\u641C\u7D22\u8BCD", "Type to search")
-        });
-        const desc = {
-          smart: t2(
-            "\u5E38\u7528\u9879\u9760\u524D\uFF0C\u7CBE\u786E\u522B\u540D\u4F18\u5148\u3002",
-            "Frequently used first, exact aliases first when searching."
-          ),
-          original: t2(
-            "\u4FDD\u7559\u7D20\u6750\u5728\u7B14\u8BB0\u4E2D\u7684\u6392\u5217\u987A\u5E8F\u3002",
-            "Keep the order of the source note."
-          ),
-          recent: t2("\u521A\u63D2\u5165\u7684\u7D20\u6750\u9760\u524D\u3002", "Latest insertions appear first."),
-          frequent: t2("\u6309\u6210\u529F\u63D2\u5165\u7684\u6B21\u6570\u6392\u5217\u3002", "Rank by insertion count."),
-          fixed: t2(
-            "\u6BCF\u4E2A\u952E\u4F4D\u5BF9\u5E94\u56FA\u5B9A\u7D20\u6750\uFF0C\u4E0D\u968F\u4F7F\u7528\u6B21\u6570\u6539\u53D8\u3002",
-            "Bindings stay put as usage changes."
-          )
-        };
-        el.createDiv({ cls: "ns-help", text: desc[p.sort] });
-      }
-      footer() {
-        new Setting(this.contentEl).setClass("ns-profile-footer").addButton(
-          (b) => b.setButtonText(t2("\u53D6\u6D88", "Cancel")).onClick(() => this.close())
-        ).addButton(
-          (b) => b.setCta().setButtonText(t2("\u4FDD\u5B58", "Save")).onClick(() => this.save())
-        );
-      }
-      async save() {
-        const p = this.p, s = this.plugin.settings;
-        if (this.global) {
-          if (warnKeys(p)) return;
-          s.keys = p;
-        } else {
-          if (warnKeys(keysFor(s, p))) return;
-          if (!Number.isInteger(p.limit ?? 0) || (p.limit ?? 0) < 0)
-            return new Notice2(
-              t2("\u5019\u9009\u6570\u987B\u4E3A\u975E\u8D1F\u6574\u6570", "Use a nonnegative integer limit")
-            );
-          if (builtin.includes(p.id)) {
-            const { id, trigger, ...opts } = p;
-            if (opts.source === "quick") delete opts.source;
-            s[id === "search" ? "primary" : "browser"] = opts;
-          } else {
-            if (!p.name || s.profiles.some((x) => x.name === p.name && x.id !== p.id))
-              return new Notice2(t2("\u8BF7\u8F93\u5165\u552F\u4E00\u7684\u65B9\u6848\u540D", "Choose a unique name"));
-            if (/\s/.test(p.trigger) || triggerConflict(s, p))
-              return new Notice2(
-                t2(
-                  "\u89E6\u53D1\u7B26\u51B2\u7A81\u6216\u542B\u7A7A\u683C\uFF0C\u8BF7\u68C0\u67E5\u4E2D\u82F1\u6587\u7B49\u6548\u5B57\u7B26",
-                  "Trigger is in use or contains whitespace"
-                )
-              );
-            if (["file", "group"].includes(p.source) && ![...this.plugin.sources.keys()].some((f) => f.path === p.file))
-              return new Notice2(t2("\u8BF7\u9009\u62E9\u6765\u6E90\u7B14\u8BB0", "Choose a source"));
-            if (p.source === "group" && !p.group)
-              return new Notice2(t2("\u8BF7\u9009\u62E9\u5206\u7EC4", "Choose a group"));
-            if (p.sort === "fixed" && (!keysFor(s, p).direct || !p.slots.slice(0, keysFor(s, p).direct.length).some(Boolean)))
-              return new Notice2(
-                t2("\u8BF7\u81F3\u5C11\u7ED1\u5B9A\u4E00\u4E2A\u76F4\u9009\u952E", "Assign at least one direct key")
-              );
-            if (p.trigger && profiles2(s).some(
-              (x) => x.id !== p.id && x.trigger && (starts(x.trigger, p.trigger, s.dualTriggers) || starts(p.trigger, x.trigger, s.dualTriggers))
-            ))
-              new Notice2(
-                t2(
-                  "\u5B58\u5728\u5171\u540C\u524D\u7F00\uFF0C\u5B8C\u6574\u8F93\u5165\u65F6\u4F18\u5148\u4F7F\u7528\u8F83\u957F\u7684\u89E6\u53D1\u7B26",
-                  "Shared prefix. The longest matching trigger takes precedence."
-                )
-              );
-            const i = s.profiles.findIndex((x) => x.id === p.id);
-            if (i < 0) s.profiles.push(p);
-            else s.profiles[i] = p;
-          }
-        }
-        await update(this.tab);
-        this.close();
-      }
-      onClose() {
-        this.contentEl.empty();
-      }
-    };
-    async function update(tab) {
-      const p = tab.plugin;
-      for (const m of p.menus) m.close();
-      p.bindCommands();
-      await p.persist();
-      tab.display();
-    }
-    function presetList() {
-      return [
-        [t2("\u81EA\u5B9A\u4E49", "Custom"), "all", "smart", "search"],
-        [t2("\u672C\u7BC7\u901F\u9009", "This note"), "local", "recent", "pick"],
-        [t2("\u56FA\u5B9A\u6536\u85CF", "Favorites"), "all", "fixed", "pick"],
-        [t2("\u6700\u8FD1\u4F7F\u7528", "Recently used"), "all", "recent", "pick"],
-        [t2("\u4F7F\u7528\u9891\u7387", "Most used"), "all", "frequent", "pick"],
-        [t2("\u6307\u5B9A\u5206\u7EC4", "Group"), "group", "original", "search"],
-        [t2("\u6570\u5B66\u7B26\u53F7\u9762\u677F", "Symbols"), "group", "fixed", "pick"]
-      ];
-    }
-    function profileSettings(tab, el) {
-      const plugin = tab.plugin, s = plugin.settings;
-      const top = section(el, t2("\u6211\u7684\u65B9\u6848", "My profiles"));
-      const presets = presetList();
-      function create(i) {
-        const [name, source, sort, mode] = presets[i];
-        const draft = {
-          id: crypto.randomUUID(),
-          name,
-          source,
-          sort,
-          mode,
-          trigger: "",
-          enabled: true
-        };
-        if (source === "group") draft.file = s.source;
-        if (i === 6) draft.keys = { ...baseKeys, direct: "asdfghjkl" };
-        new ProfileModal(tab, draft).open();
-      }
-      button(
-        top,
-        t2("\u81EA\u5B9A\u4E49\u65B9\u6848", "Custom profile"),
-        () => create(0),
-        "plus",
-        "mod-cta"
-      );
-      const group = el.createDiv({ cls: "ns-existing" });
-      for (const p of [...profiles2(s).slice(0, 2), ...s.profiles]) {
-        const core = builtin.includes(p.id);
-        const cmd = p.id === "search" ? "search-snippets" : p.id === "browse" ? "browse-snippet-headings" : "profile-" + p.id;
-        const row = new Setting(group).setName(title(p)).setDesc(
-          [
-            sorts()[p.sort],
-            p.mode === "pick" ? t2("\u6253\u5F00\u5373\u9009", "Select first") : t2("\u6253\u5F00\u540E\u641C\u7D22", "Type to search")
-          ].join("  \xB7  ")
-        );
-        if (!core && p.enabled !== false) shortcutButton(plugin, row, cmd);
-        const badge = row.settingEl.createDiv({ cls: "ns-badge" });
-        row.settingEl.prepend(badge);
-        keys(badge, [
-          p.trigger && s.characterTriggers ? p.trigger : t2("\u547D\u4EE4", "Command")
-        ]);
-        if (!core)
-          row.addToggle(
-            (b) => b.setValue(p.enabled !== false).onChange((v) => {
-              p.enabled = v;
-              void update(tab);
-            })
-          );
-        row.addButton(
-          (b) => b.setButtonText(t2("\u7F16\u8F91", "Edit")).onClick(() => new ProfileModal(tab, p).open())
-        );
-        row.addExtraButton(
-          (b) => b.setIcon("copy").setTooltip(t2("\u590D\u5236\u65B9\u6848", "Duplicate")).onClick(
-            () => new ProfileModal(tab, {
-              ...p,
-              id: crypto.randomUUID(),
-              name: title(p) + " 2",
-              enabled: true,
-              trigger: ""
-            }).open()
-          )
-        );
-        if (!core)
-          row.addExtraButton(
-            (b) => b.setIcon("trash").setTooltip(t2("\u5220\u9664\u65B9\u6848\uFF0C\u4E0D\u5220\u9664\u7D20\u6750", "Remove profile only")).onClick(() => {
-              const { captions } = describeShortcut(plugin, cmd);
-              if (!row.settingEl.hasClass("ns-confirm")) {
-                row.settingEl.addClass("ns-confirm");
-                row.setDesc(
-                  t2(
-                    "\u518D\u70B9\u4E00\u6B21\u5220\u9664\u6B64\u65B9\u6848\uFF0C\u7D20\u6750\u4F1A\u4FDD\u7559",
-                    "Click again to remove this profile only"
-                  ) + (captions.length ? t2(
-                    "\u3002\u5220\u9664\u540E\u53EF\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u6E05\u7406\u5931\u6548\u5FEB\u6377\u952E ",
-                    ". After deletion, review unused hotkeys in Controls: "
-                  ) + captions.join(", ") : "")
-                );
-                return;
-              }
-              s.profiles = s.profiles.filter((v) => v.id !== p.id);
-              void update(tab);
-            })
-          );
-      }
-      section(
-        el,
-        t2("\u4ECE\u9884\u8BBE\u521B\u5EFA", "Start from a preset"),
-        t2("\u9009\u62E9\u7528\u9014\uFF0C\u518D\u8BBE\u89E6\u53D1\u7B26\u6216\u5FEB\u6377\u952E", "Choose a use, then a trigger or hotkey")
-      );
-      const tiles = el.createDiv({ cls: "ns-presets" });
-      const options = [
-        [
-          1,
-          "file-text",
-          t2("\u53EA\u770B\u672C\u7BC7\u6216\u672C\u767D\u677F\u7684\u7D20\u6750", "Note or canvas snippets only")
-        ],
-        [6, "sigma", t2("\u7ED9\u5206\u7EC4\u91CC\u7684\u7B26\u53F7\u7ED1\u5B9A\u5B57\u6BCD", "Assign letters to symbols")],
-        [2, "pin", t2("\u8BA9\u6BCF\u4E2A\u952E\u59CB\u7EC8\u5BF9\u5E94\u540C\u4E00\u6761", "Keep favorite items in place")],
-        [3, "history", t2("\u521A\u63D2\u5165\u8FC7\u7684\u6392\u5728\u524D\u9762", "Last inserted first")],
-        [4, "chart-no-axes-column", t2("\u4F18\u5148\u663E\u793A\u5E38\u7528\u7D20\u6750", "Most inserted first")],
-        [
-          5,
-          "folder-tree",
-          t2("\u53EA\u641C\u6307\u5B9A\u5206\u7EC4\u53CA\u5176\u5B50\u5206\u7EC4", "Search one group and its children")
-        ]
-      ];
-      for (const [i, ico, desc] of options) {
-        const b = button(tiles, "", () => create(i), ico);
-        b.dataset.preset = String(i);
-        const info = b.createSpan();
-        info.createEl("strong", { text: presets[i][0] });
-        info.createDiv({ cls: "ns-help", text: desc });
-        icon(b, "plus");
-      }
-    }
-    function usageSettings(tab, more) {
-      const plugin = tab.plugin, s = plugin.settings;
-      new Setting(more).setName(t2("\u901A\u7528\u9009\u62E9\u6309\u952E", "Selection keys")).setDesc(
-        t2(
-          "\u9009\u62E9\u6A21\u5F0F\u4E0B\u53EF\u7528\u5B57\u6BCD\u5BFC\u822A\u6216\u76F4\u63A5\u63D2\u5165\u3002\u6BCF\u5957\u65B9\u6848\u4E5F\u53EF\u5355\u72EC\u8BBE\u7F6E\u3002",
-          "Navigate or insert with letters in selection mode. You can override keys per profile."
-        )
-      ).addButton(
-        (b) => b.setButtonText(t2("\u81EA\u5B9A\u4E49", "Customize")).onClick(() => new ProfileModal(tab, keysFor(s), true).open())
-      );
-      new Setting(more).setName(t2("\u8BB0\u5F55\u4F7F\u7528\u60C5\u51B5", "Remember insertions")).setDesc(
-        t2(
-          "\u4EC5\u6210\u529F\u63D2\u5165\u65F6\u8BB0\u5F55\u6B21\u6570\u548C\u65F6\u95F4\uFF0C\u4F9B\u6392\u5E8F\u4F7F\u7528\u3002\u5173\u95ED\u540E\u505C\u6B62\u65B0\u589E\u8BB0\u5F55\u3002",
-          "Counts and times successful insertions for ranking. Turn off to stop recording."
-        )
-      ).addToggle(
-        (b) => b.setValue(s.track !== false).onChange((v) => tab.save("track", v))
-      );
-      new Setting(more).setName(t2("\u6E05\u7A7A\u4F7F\u7528\u8BB0\u5F55", "Clear usage history")).setDesc(
-        t2("\u4FDD\u7559\u672C\u7BC7\u7D20\u6750\u548C\u56FA\u5B9A\u952E\u4F4D\u3002", "Preserves local snippets and bindings.")
-      ).addButton((b) => {
-        let armed = false;
-        b.setButtonText(t2("\u6E05\u7A7A", "Clear")).onClick(() => {
-          if (!armed) {
-            armed = true;
-            b.setButtonText(t2("\u786E\u8BA4\u6E05\u7A7A", "Confirm"));
-            return;
-          }
-          plugin.library.usage = {};
-          void update(tab);
-        });
-      });
-    }
-    module2.exports = { profileSettings, usageSettings };
   }
 });
 
@@ -5670,7 +6850,14 @@ var require_manager = __commonJS({
     }
     function search(el, title) {
       const input = el.createEl("input", {
-        attr: { type: "search", "aria-label": title, placeholder: title }
+        attr: {
+          type: "search",
+          "aria-label": title,
+          placeholder: title,
+          autocapitalize: "off",
+          autocorrect: "off",
+          spellcheck: "false"
+        }
       });
       return input;
     }
@@ -6100,35 +7287,68 @@ var require_manager = __commonJS({
         );
         for (const r of failed) help(log, r.path + " \xB7 " + r.error);
       }
-      function plan(rem) {
-        const rows = [];
-        let inline = 0, invalid = 0;
-        for (const file of selected) {
-          const cache = p.app.metadataCache.getFileCache(file);
-          if (!cache) {
-            invalid++;
-            continue;
+      async function plan(rem) {
+        const chosen = [...selected], cache = p.app.metadataCache;
+        if (chosen.some((f) => !cache.getFileCache(f))) {
+          log.setText(t2("\u6B63\u5728\u7B49\u5F85\u7B14\u8BB0\u7D22\u5F15\u2026", "Waiting for note metadata\u2026"));
+          add.disabled = remove.disabled = true;
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          if (!el.isConnected) return;
+          state();
+          if (chosen.length !== selected.size || chosen.some((f) => !selected.has(f)) || p.tagBusy) {
+            log.setText(t2("\u9009\u62E9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002", "Selection changed. Try again."));
+            return;
           }
-          const body = (cache.tags || []).some(
+          render(false);
+        }
+        const rows = [], skips = /* @__PURE__ */ new Map();
+        let inline = 0;
+        for (const file of chosen) {
+          const item = cache.getFileCache(file);
+          const body = item?.tags?.some(
             (v) => v.tag.toLowerCase() === tag.toLowerCase()
           );
-          const plan2 = planTag(cache.frontmatter?.tags, tag, rem, body);
+          const change = item ? planTag(item.frontmatter?.tags, tag, rem, body) : { skip: "unindexed" };
           if (rem && body) inline++;
-          if (plan2.skip === "format") invalid++;
-          if (!plan2.skip) rows.push({ ...plan2, path: file.path, file });
+          if (change.skip) {
+            if (!skips.has(change.skip)) skips.set(change.skip, []);
+            skips.get(change.skip).push(file.path);
+          } else rows.push({ ...change, path: file.path, file });
         }
-        const summary = t2("\u4FEE\u6539 ", "Change ") + rows.length + t2(" \u7BC7\uFF0C\u8DF3\u8FC7 ", " \xB7 skip ") + (selected.size - rows.length) + t2(" \u7BC7\u3002\u4FDD\u7559\u6B63\u6587\u6807\u7B7E ", " \xB7 inline kept ") + inline + t2("\uFF0C\u672A\u7D22\u5F15\u6216\u683C\u5F0F\u5F02\u5E38 ", " \xB7 unavailable ") + invalid;
-        if (!rows.length) {
-          log.setText(summary);
-          return;
-        }
+        const summary = t2("\u4FEE\u6539 ", "Change ") + rows.length + t2(" \u7BC7\uFF0C\u8DF3\u8FC7 ", " \xB7 skip ") + (chosen.length - rows.length) + (inline ? t2("\uFF0C\u4FDD\u7559\u6B63\u6587\u6807\u7B7E ", " \xB7 inline kept ") + inline : "");
+        const labels = {
+          unindexed: t2("\u7D22\u5F15\u5C1A\u672A\u5C31\u7EEA\uFF0C\u7A0D\u540E\u91CD\u8BD5", "Index not ready. Retry shortly"),
+          format: t2(
+            "tags \u683C\u5F0F\u5F02\u5E38\uFF0C\u8BF7\u6539\u4E3A\u6587\u672C\u6216\u7EAF\u6587\u672C\u5217\u8868",
+            "Invalid tags. Use text or a list of strings"
+          ),
+          exists: t2("\u5C5E\u6027\u6216\u6B63\u6587\u5DF2\u6709\u6807\u7B7E", "Already tagged in properties or body"),
+          inline: t2("\u4EC5\u6B63\u6587\u6709\u6807\u7B7E\uFF0C\u4FDD\u7559\u539F\u6587", "Inline only, left intact"),
+          missing: t2("\u5C5E\u6027\u4E2D\u6CA1\u6709\u8BE5\u6807\u7B7E", "Tag not found in properties")
+        };
+        const explain = () => {
+          for (const [reason, paths] of skips) {
+            const details = log.createEl("details", { cls: "ns-tag-reason" });
+            details.createEl("summary", {
+              text: labels[reason] + " \xB7 " + paths.length
+            });
+            details.open = reason === "unindexed" || reason === "format";
+            previewList(details, paths, true);
+          }
+        };
+        log.setText(summary);
+        explain();
+        if (!rows.length) return;
         review(
           p,
           (rem ? t2("\u79FB\u9664 ", "Remove ") : t2("\u6DFB\u52A0 ", "Add ")) + tag,
           summary,
           rows.map((r) => r.path),
           t2("\u786E\u8BA4\u4FEE\u6539", "Apply"),
-          () => run(rows, false),
+          async () => {
+            await run(rows, false);
+            explain();
+          },
           rem
         );
       }
@@ -6318,9 +7538,11 @@ var require_manager = __commonJS({
           actions,
           full2 ? t2("\u5BFC\u51FA\u5B8C\u6574\u5907\u4EFD", "Export full backup") : t2("\u4EC5\u5BFC\u51FA\u8BBE\u7F6E", "Export preferences"),
           () => {
-            const a = d.ownerDocument.createElement("a");
-            const url = URL.createObjectURL(
-              new Blob([config2.encode(p.settings, full2)], {
+            const doc = d.doc ?? d.ownerDocument;
+            const win = d.win ?? doc.defaultView;
+            const a = doc.createElement("a");
+            const url = win.URL.createObjectURL(
+              new win.Blob([config2.encode(p.settings, full2)], {
                 type: "application/json"
               })
             );
@@ -6329,7 +7551,7 @@ var require_manager = __commonJS({
             d.append(a);
             a.click();
             a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 3e4);
+            win.setTimeout(() => win.URL.revokeObjectURL(url), 3e4);
           },
           "download"
         );
@@ -6450,6 +7672,895 @@ var require_manager = __commonJS({
   }
 });
 
+// src/scope-picker.js
+var require_scope_picker = __commonJS({
+  "src/scope-picker.js"(exports2, module2) {
+    var { profileTargets } = require_profiles();
+    var lower = (s) => s.trim().normalize("NFKC").toLowerCase();
+    var keyOf = ({ file, group }) => JSON.stringify([file, group || ""]);
+    function writeScopes(p, items) {
+      delete p.file;
+      delete p.group;
+      delete p.extraScopes;
+      if (!items.length) return;
+      p.file = items[0].file;
+      if (p.source === "group") p.group = items[0].group;
+      if (items.length > 1) p.extraScopes = items.slice(1);
+    }
+    function pickerModel(p, paths, headings) {
+      const groups = p.source === "group";
+      const notes = /* @__PURE__ */ new Map();
+      const selected = /* @__PURE__ */ new Map();
+      const known = /* @__PURE__ */ new Map();
+      function add(file, group, aliases = [], missing = false) {
+        const target = groups ? { file, group } : { file };
+        const id = keyOf(target);
+        if (!notes.has(file))
+          notes.set(file, { file, path: lower(file), items: [] });
+        let row = known.get(id);
+        if (!row) {
+          row = { id, target, missing, terms: /* @__PURE__ */ new Set() };
+          known.set(id, row);
+          notes.get(file).items.push(row);
+        }
+        if (group) {
+          row.terms.add(lower(group));
+          for (const alias of aliases) row.terms.add(lower(alias));
+        }
+        return row;
+      }
+      const enabled2 = new Set(paths);
+      if (groups) {
+        for (const h of headings)
+          if (enabled2.has(h.source.path) && h.path.length)
+            add(h.source.path, h.path.join("/"), h.aliases);
+      } else for (const file of enabled2) add(file);
+      for (const target of profileTargets(p)) {
+        if (!target.file || groups && !target.group) continue;
+        const id = keyOf(groups ? target : { file: target.file });
+        const item = known.get(id) || add(target.file, groups ? target.group : void 0, [], true);
+        selected.set(item.id, item.target);
+      }
+      const sorted = [...notes.values()].sort(
+        (a, b) => a.file.localeCompare(b.file)
+      );
+      function filter(group = "", file = "", only = false) {
+        const q = lower(group), path = lower(file);
+        const result = [];
+        for (const note of sorted) {
+          if (path && !note.path.includes(path)) continue;
+          const items = note.items.filter((row) => {
+            if ((only || row.missing) && !selected.has(row.id)) return false;
+            return !q || [...row.terms].some((term) => term.includes(q));
+          });
+          if (items.length) result.push({ file: note.file, items });
+        }
+        return result;
+      }
+      function toggle(items, checked) {
+        for (const row of items) {
+          if (!checked) selected.delete(row.id);
+          else if (!row.missing) selected.set(row.id, row.target);
+        }
+        writeScopes(p, [...selected.values()]);
+      }
+      return { filter, toggle, selected, groups };
+    }
+    function mountScopes(el, plugin, p, changed) {
+      const { t: t2 } = require_language();
+      const { search, check, pages } = require_manager();
+      const model = pickerModel(
+        p,
+        [...plugin.sources.keys()].map((f) => f.path),
+        plugin.index.headings
+      );
+      const { groups, selected } = model;
+      const panel = el.createDiv({ cls: "ns-profile-scopes" });
+      const fields = panel.createDiv({ cls: "ns-scope-filters" });
+      const group = groups && search(
+        fields,
+        t2("\u641C\u7D22\u5206\u7EC4\u540D\u3001\u522B\u540D\u6216\u5C42\u7EA7", "Find a group, alias or hierarchy")
+      );
+      const file = search(
+        fields,
+        groups ? t2("\u7B5B\u9009\u6765\u6E90\u7B14\u8BB0\u6216\u8DEF\u5F84", "Filter notes or paths") : t2("\u641C\u7D22\u7B14\u8BB0\u6216\u8DEF\u5F84", "Search notes or paths")
+      );
+      const tools = panel.createDiv({ cls: "ns-scope-tools" });
+      const all = check(tools, t2("\u5168\u9009\u7B5B\u9009\u7ED3\u679C", "Select all matches"));
+      const only = check(tools, t2("\u53EA\u770B\u5DF2\u9009", "Selected only"));
+      const status = tools.createSpan({ attr: { "aria-live": "polite" } });
+      const list = panel.createDiv({ cls: "ns-scope-list" });
+      if (groups)
+        panel.createDiv({
+          cls: "ns-help",
+          text: t2(
+            "\u52FE\u9009\u7B14\u8BB0\u53EA\u9009\u4E2D\u5339\u914D\u7684\u5206\u7EC4\uFF0C\u5C55\u5F00\u53EF\u5355\u9009\u3002\u641C\u7D22\u7D20\u6750\u65F6\u5305\u542B\u5B50\u5206\u7EC4\u3002",
+            "Check a note for its matching groups or expand to pick individually. Results include subgroups."
+          )
+        });
+      const expanded = /* @__PURE__ */ new Set();
+      let rows, items;
+      const syncBox = (input, set) => {
+        let count = 0;
+        for (const row of set) if (selected.has(row.id)) count++;
+        input.checked = count > 0 && count === set.length;
+        input.indeterminate = count > 0 && count < set.length;
+        input.disabled = !set.length;
+        if (input.disclosure) {
+          const arrow = input.disclosure.getAttribute("aria-expanded") === "true" ? " \u25B4" : " \u25BE";
+          input.disclosure.setText(count + " / " + set.length + arrow);
+        }
+      };
+      function sync() {
+        syncBox(all, items);
+        status.setText(
+          t2(
+            "\u5339\u914D " + rows.length + " \u7BC7 \xB7 \u5DF2\u9009 " + selected.size + (groups ? " \u7EC4" : " \u7BC7"),
+            rows.length + " notes \xB7 " + selected.size + (groups ? " groups selected" : " selected")
+          )
+        );
+        for (const input of list.querySelectorAll("input"))
+          syncBox(input, input.scopeRows);
+      }
+      function apply(set, value) {
+        model.toggle(set, value);
+        if (only.checked || set.some((row) => row.missing)) {
+          const y = list.scrollTop;
+          const focusIndex = [...list.querySelectorAll("input")].indexOf(
+            list.ownerDocument.activeElement
+          );
+          render();
+          list.scrollTop = y;
+          if (focusIndex >= 0) {
+            const inputs = list.querySelectorAll("input");
+            (inputs[Math.min(focusIndex, inputs.length - 1)] || only).focus();
+          }
+        } else sync();
+        changed();
+      }
+      function box(el2, label, set) {
+        const input = check(el2, label);
+        input.scopeRows = set;
+        syncBox(input, set);
+        input.onchange = () => apply(set, input.checked);
+        if (set.some((row) => row.missing))
+          input.parentElement.createSpan({
+            cls: "ns-unavailable",
+            text: t2("\u4E0D\u53EF\u7528\uFF0C\u8BF7\u79FB\u9664", "Unavailable \u2014 remove")
+          });
+        return input;
+      }
+      function render() {
+        rows = model.filter(group?.value || "", file.value, only.checked);
+        items = rows.flatMap((r) => r.items);
+        pages(list, rows, ({ file: file2, items: items2 }) => {
+          const card = list.createDiv({ cls: "ns-scope-note" });
+          const head = card.createDiv({ cls: "ns-scope-head" });
+          const input = box(head, file2, items2);
+          if (!groups) return;
+          const caption = items2.slice(0, 2).map((r) => r.target.group);
+          input.parentElement.querySelector("span").createSpan({
+            cls: "ns-scope-caption",
+            text: caption.join(" \xB7 ") + (items2.length > 2 ? " \u2026" : "")
+          });
+          if (items2.length === 1) return;
+          const more = head.createEl("button", {
+            cls: "clickable-icon",
+            attr: {
+              type: "button",
+              "aria-label": t2("\u67E5\u770B\u5206\u7EC4 ", "Show groups ") + file2
+            }
+          });
+          input.disclosure = more;
+          const sub = card.createDiv({ cls: "ns-scope-children" });
+          const draw = () => {
+            const open = expanded.has(file2);
+            sub.hidden = !open;
+            more.setAttribute("aria-expanded", String(open));
+            syncBox(input, items2);
+            if (open && !sub.firstChild)
+              pages(sub, items2, (r) => box(sub, r.target.group, [r]));
+          };
+          more.onclick = () => {
+            if (expanded.has(file2)) expanded.delete(file2);
+            else expanded.add(file2);
+            draw();
+          };
+          draw();
+        });
+        list.scrollTop = 0;
+        sync();
+      }
+      all.onchange = () => apply(items, all.checked);
+      only.onchange = render;
+      file.oninput = render;
+      if (group) group.oninput = render;
+      render();
+    }
+    module2.exports = { pickerModel, writeScopes, mountScopes };
+  }
+});
+
+// src/profile-ui.js
+var require_profile_ui = __commonJS({
+  "src/profile-ui.js"(exports2, module2) {
+    var { mountScopes, writeScopes } = require_scope_picker();
+    var { keyGroups, keyCaption, keyMessage } = require_conflicts();
+    var { shortcutButton, describeShortcut } = require_hotkeys();
+    var { starts } = require_triggers();
+    var { Modal, Setting, Notice: Notice2, FuzzySuggestModal } = require("obsidian");
+    var {
+      profiles: profiles2,
+      builtin,
+      keysFor,
+      keyError,
+      sourceIndex,
+      profileTargets,
+      baseKeys
+    } = require_profiles();
+    var { t: t2 } = require_language();
+    var { section, button, icon, keys, preview } = require_settings_view();
+    var sorts = () => ({
+      smart: t2("\u667A\u80FD\u6392\u5E8F", "Smart"),
+      recent: t2("\u6700\u8FD1\u4F7F\u7528", "Recent"),
+      frequent: t2("\u4F7F\u7528\u9891\u7387", "Frequency"),
+      original: t2("\u7B14\u8BB0\u539F\u5E8F", "Original"),
+      fixed: t2("\u56FA\u5B9A\u952E\u4F4D", "Fixed slots")
+    });
+    function title(p) {
+      return p.name || (p.id === "browse" ? t2("\u5206\u7EC4\u6D4F\u89C8", "Groups") : t2("\u65E5\u5E38\u641C\u7D22", "Search"));
+    }
+    function choose(el, name, opts, val, fn) {
+      return new Setting(el).setName(name).addDropdown((d) => {
+        for (const [key, label] of Object.entries(opts)) d.addOption(key, label);
+        d.setValue(val).onChange(fn);
+      });
+    }
+    function edit(el, name, val, fn, hint = "", trim = true) {
+      return new Setting(el).setName(name).addText(
+        (b) => b.setValue(String(val ?? "")).setPlaceholder(hint).onChange((v) => fn(trim ? v.trim() : v))
+      );
+    }
+    function keyFields(el, keys2) {
+      const labels = {
+        toggle: t2("\u5207\u6362\u641C\u7D22\u4E0E\u9009\u62E9", "Switch mode"),
+        next: t2("\u4E0B\u4E00\u6761", "Next"),
+        prev: t2("\u4E0A\u4E00\u6761", "Previous"),
+        accept: t2("\u786E\u8BA4", "Accept"),
+        edit: t2("\u7F16\u8F91", "Edit"),
+        back: t2("\u4E0A\u4E00\u7EA7", "Parent"),
+        open: t2("\u8FDB\u5165\u5206\u7EC4", "Open group"),
+        direct: t2("\u76F4\u9009\u952E\uFF08\u4F9D\u6B21\u586B\u5199\uFF09", "Direct keys in order")
+      };
+      el.createEl("p", {
+        text: t2(
+          "\u9009\u62E9\u6A21\u5F0F\u4E0B\u6BCF\u9879\u586B\u4E00\u4E2A\u5B57\u7B26\u6216 Tab\u3002\u7559\u7A7A\u505C\u7528\u3002\u65B9\u5411\u952E\u548C\u539F\u786E\u8BA4\u952E\u4ECD\u6709\u6548\u3002",
+          "One character or Tab for each action. Blank disables it. Arrow keys and normal confirmation still work."
+        )
+      });
+      const grid = el.createDiv({ cls: "ns-keyfields" });
+      const warning = el.createDiv({ cls: "ns-error", attr: { role: "status" } });
+      const controls = /* @__PURE__ */ new Map();
+      const check = () => {
+        const e = keyError(keys2);
+        warning.hidden = !e;
+        for (const input of controls.values())
+          input.removeAttribute("aria-invalid");
+        if (Object.values(keys2).some((v) => v?.includes(" "))) {
+          warning.setText(
+            t2(
+              "\u7A7A\u683C\u7528\u4E8E\u786E\u8BA4\u6216\u8F93\u5165\u7A7A\u683C\uFF0C\u4E0D\u80FD\u4F5C\u4E3A\u76F4\u9009\u6216\u9009\u62E9\u6309\u952E\u3002\u8BF7\u5728\u300C\u5019\u9009\u786E\u8BA4\u952E\u300D\u8C03\u6574\u3002",
+              "Space is reserved for confirmation or typing. Change Accept suggestion instead."
+            )
+          );
+          return;
+        }
+        if (e === "duplicate") {
+          warning.empty();
+          for (const group of keyGroups(keys2)) {
+            const row = warning.createDiv({ cls: "ns-key-clash" });
+            row.createEl("kbd", { text: group[0].key });
+            for (const hit of group) {
+              const input = controls.get(hit.field);
+              input.setAttribute("aria-invalid", "true");
+              const b = row.createEl("button", {
+                text: keyCaption(hit, t2),
+                attr: { type: "button" }
+              });
+              b.onclick = () => {
+                input.focus();
+                if (hit.field === "direct")
+                  input.setSelectionRange(hit.index, hit.index + 1);
+                else input.select();
+              };
+            }
+          }
+          return;
+        }
+        warning.setText(
+          e ? t2(
+            "\u6BCF\u9879\u7528\u5355\u4E2A\u5B57\u7B26\u6216 Tab\uFF0C\u76F4\u9009\u952E\u6700\u591A 26 \u4E2A\u3002",
+            "Use one character or Tab, up to 26 direct keys."
+          ) : ""
+        );
+      };
+      for (const [k, label] of Object.entries(labels)) {
+        const row = edit(
+          grid,
+          label,
+          keys2[k],
+          (v) => {
+            keys2[k] = v;
+            check();
+          },
+          "",
+          false
+        );
+        const input = row.settingEl.querySelector("input");
+        controls.set(k, input);
+        input.setAttribute("aria-label", label);
+        if (k === "direct") row.settingEl.addClass("ns-wide");
+      }
+      check();
+    }
+    function warnKeys(keys2) {
+      const error = keyError(keys2);
+      if (error)
+        new Notice2(
+          error === "duplicate" ? keyMessage(keys2, t2) || t2(
+            "\u6309\u952E\u91CD\u590D\uFF0C\u8BF7\u4E3A\u4E0D\u540C\u64CD\u4F5C\u5206\u914D\u4E0D\u540C\u6309\u952E",
+            "Each key may have only one action"
+          ) : t2(
+            "\u6BCF\u9879\u7528\u4E00\u4E2A\u5B57\u7B26\u6216 Tab\uFF0C\u76F4\u9009\u952E\u6700\u591A 26 \u4E2A",
+            "Use one character or Tab and at most 26 direct keys"
+          )
+        );
+      return !!error;
+    }
+    function details(el, label, open = false) {
+      const d = el.createEl("details", { cls: "ns-details" });
+      d.open = open;
+      d.createEl("summary", { text: label });
+      return d;
+    }
+    var SlotPicker = class extends FuzzySuggestModal {
+      constructor(app, list, cb) {
+        super(app);
+        this.list = list;
+        this.cb = cb;
+        this.setPlaceholder(t2("\u641C\u7D22\u7D20\u6750\u6216\u522B\u540D", "Find a snippet or alias"));
+      }
+      getItems() {
+        return this.list;
+      }
+      getItemText(e) {
+        return [e.alias, e.body, e.source.path, e.path.join("/")].filter(Boolean).join("  \xB7  ");
+      }
+      onChooseItem(e) {
+        this.cb(e);
+      }
+    };
+    var ProfileModal = class extends Modal {
+      constructor(tab, data, global = false) {
+        super(tab.app);
+        this.tab = tab;
+        this.plugin = tab.plugin;
+        this.global = global;
+        this.p = JSON.parse(JSON.stringify(data));
+        this.scopeDrafts = /* @__PURE__ */ new Map();
+        this.advanced = false;
+      }
+      onOpen() {
+        this.modalEl.addClass("ns-profile");
+        this.setTitle(
+          this.global ? t2("\u901A\u7528\u9009\u62E9\u6309\u952E", "Selection keys") : title(this.p)
+        );
+        this.draw();
+      }
+      draw() {
+        const el = this.contentEl, p = this.p, s = this.plugin.settings, core = builtin.includes(p.id);
+        el.empty();
+        const redraw = () => {
+          this.advanced = !!el.querySelector("details[open]");
+          this.draw();
+        };
+        if (this.global) {
+          keyFields(el, p);
+          this.footer();
+          return;
+        }
+        this.summary = el.createDiv({ cls: "ns-flow" });
+        el.oninput = (event) => {
+          if (!event.target.closest(".ns-profile-scopes"))
+            queueMicrotask(() => this.refreshSummary());
+        };
+        this.refreshSlots = null;
+        this.refreshSummary();
+        if (!core) {
+          edit(el, t2("\u65B9\u6848\u540D\u79F0", "Name"), p.name, (v) => p.name = v);
+          edit(
+            el,
+            t2("\u89E6\u53D1\u5B57\u7B26", "Trigger"),
+            p.trigger,
+            (v) => p.trigger = v,
+            t2("\u7559\u7A7A\u4EC5\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E", "Blank for command only")
+          ).setDesc(
+            t2(
+              "\u4FDD\u5B58\u540E\u5728\u65B9\u6848\u65C1\u8BBE\u7F6E\u5FEB\u6377\u952E\u3002",
+              "After saving, use Set hotkey beside the profile."
+            )
+          );
+          choose(
+            el,
+            t2("\u7D20\u6750\u6765\u6E90", "Source"),
+            {
+              all: t2("\u5168\u90E8\u5DF2\u542F\u7528\u6765\u6E90", "All enabled sources"),
+              default: t2("\u9ED8\u8BA4\u7D20\u6750\u7B14\u8BB0", "Default note"),
+              file: t2("\u6307\u5B9A\u6765\u6E90\u7B14\u8BB0", "Selected notes"),
+              group: t2("\u6307\u5B9A\u5206\u7EC4", "Selected groups"),
+              local: t2("\u4EC5\u672C\u7BC7", "This note only")
+            },
+            p.source,
+            (v) => {
+              this.scopeDrafts.set(
+                p.source,
+                profileTargets(p).filter((x) => x.file).map(({ file, group }) => ({ file, group }))
+              );
+              p.source = v;
+              writeScopes(p, this.scopeDrafts.get(v) || []);
+              p.slots = [];
+              redraw();
+            }
+          );
+          if (["file", "group"].includes(p.source))
+            mountScopes(el, this.plugin, p, () => {
+              this.refreshSummary();
+              this.refreshSlots?.();
+            });
+        }
+        const orders = sorts();
+        if (core || p.source === "local") delete orders.fixed;
+        if (!orders[p.sort]) p.sort = "smart";
+        choose(el, t2("\u6392\u5E8F", "Sort by"), orders, p.sort, (v) => {
+          p.sort = v;
+          redraw();
+        });
+        choose(
+          el,
+          t2("\u6253\u5F00\u540E", "Start in"),
+          {
+            search: t2("\u76F4\u63A5\u8F93\u5165\u641C\u7D22\u8BCD", "Search"),
+            pick: t2("\u9009\u62E9\u6A21\u5F0F", "Selection mode")
+          },
+          p.mode || "search",
+          (v) => p.mode = v
+        );
+        const adv = details(
+          el,
+          t2("\u66F4\u591A\u8BBE\u7F6E\u4E0E\u72EC\u7ACB\u6309\u952E", "More options and keys"),
+          this.advanced
+        );
+        edit(
+          adv,
+          t2("\u6700\u591A\u663E\u793A\u6761\u6570\uFF080 \u4E0D\u9650\uFF09", "Maximum results (0 for all)"),
+          p.limit || 0,
+          (v) => p.limit = Number(v)
+        );
+        new Setting(adv).setName(t2("\u6CBF\u7528\u901A\u7528\u6309\u952E", "Inherit selection keys")).addToggle(
+          (x) => x.setValue(!p.keys).onChange((v) => {
+            p.keys = v ? void 0 : keysFor(s, p);
+            redraw();
+          })
+        );
+        if (p.keys) keyFields(adv, p.keys);
+        if (p.sort === "fixed") {
+          const block = el.createDiv({ cls: "ns-slots" });
+          el.insertBefore(block, adv);
+          this.refreshSlots = () => {
+            block.empty();
+            const list = sourceIndex(this.plugin.index, [], p, s).entries;
+            const specs = keysFor(s, p).direct;
+            p.slots ??= [];
+            if (!list.length) {
+              block.createEl("p", {
+                text: t2(
+                  p.source === "group" ? "\u5148\u9009\u62E9\u4E0A\u65B9\u7684\u6765\u6E90\u4E0E\u5206\u7EC4\u3002\u9700\u8981\u81F3\u5C11\u4E00\u6761\u53EF\u7ED1\u5B9A\u7D20\u6750\u3002" : "\u5F53\u524D\u6765\u6E90\u6CA1\u6709\u53EF\u7ED1\u5B9A\u7684\u7D20\u6750\u3002\u8BF7\u66F4\u6362\u6765\u6E90\u6216\u5148\u6536\u5F55\u7D20\u6750\u3002",
+                  "Choose a source with at least one snippet. For a group, select both note and group."
+                )
+              });
+              return;
+            }
+            const top = section(block, t2("\u7ED1\u5B9A\u7D20\u6750", "Bind snippets"));
+            button(
+              top,
+              t2(
+                p.source === "group" ? "\u6309\u5206\u7EC4\u987A\u5E8F\u586B\u7A7A\u4F4D" : "\u6309\u7B14\u8BB0\u987A\u5E8F\u586B\u7A7A\u4F4D",
+                "Fill empty slots"
+              ),
+              () => {
+                const used = new Set(p.slots.filter(Boolean));
+                const free = list.filter((e) => !used.has(e.key));
+                for (let i = 0; i < specs.length && free.length; i++)
+                  if (!p.slots[i]) p.slots[i] = free.shift().key;
+                redraw();
+              },
+              "list-plus",
+              "ns-link"
+            );
+            block.createDiv({
+              cls: "ns-help",
+              text: t2(
+                "\u70B9\u952E\u4F4D\u9009\u7D20\u6750\uFF0C\xD7 \u53EA\u89E3\u9664\u7ED1\u5B9A\u3002\u4FDD\u5B58\u540E\u751F\u6548\u3002",
+                "Click a slot to choose a snippet. \xD7 unbinds it. Save to apply."
+              )
+            });
+            const grid = block.createDiv({ cls: "ns-matrix" });
+            for (const [i, key] of Array.from(specs).entries()) {
+              const entry = list.find((x) => x.key === p.slots[i]);
+              const cell = grid.createDiv({ cls: "ns-cell" });
+              const assign = button(
+                cell,
+                "",
+                () => new SlotPicker(this.app, list, (x) => {
+                  p.slots[i] = x.key;
+                  redraw();
+                }).open()
+              );
+              keys(assign, [key.toUpperCase()]);
+              const val = assign.createSpan();
+              if (entry) {
+                assign.title = entry.body;
+                preview(val, entry);
+              } else if (p.slots[i]) val.setText(t2("\u91CD\u65B0\u7ED1\u5B9A", "Reassign"));
+              else {
+                icon(val, "plus");
+                assign.classList.add("is-empty");
+              }
+              assign.setAttribute(
+                "aria-label",
+                key.toUpperCase() + " \xB7 " + (entry?.alias || entry?.body || t2("\u7ED1\u5B9A", "Assign"))
+              );
+              if (p.slots[i]) {
+                const unbind = button(
+                  cell,
+                  "",
+                  () => {
+                    p.slots[i] = null;
+                    redraw();
+                  },
+                  "x",
+                  "ns-icon-btn"
+                );
+                unbind.setAttribute("aria-label", t2("\u89E3\u7ED1 ", "Clear ") + key);
+              }
+            }
+            const refresh = button(
+              block,
+              t2("\u6309\u952E\u6709\u53D8\u5316\uFF0C\u5237\u65B0\u9762\u677F", "Refresh changed keys"),
+              redraw,
+              "refresh-cw",
+              "ns-link"
+            );
+            refresh.hidden = true;
+            adv.oninput = () => queueMicrotask(() => {
+              refresh.hidden = keysFor(s, p).direct === specs;
+            });
+          };
+          this.refreshSlots();
+        }
+        this.footer();
+      }
+      refreshSummary() {
+        const el = this.summary, p = this.p;
+        el.empty();
+        const first = p.trigger && this.plugin.settings.characterTriggers ? p.trigger : t2("\u547D\u4EE4", "Command");
+        keys(el, [first]);
+        icon(el, "arrow-right");
+        el.createSpan({
+          text: p.extraScopes?.length ? String(p.extraScopes.length + 1) + (p.source === "group" ? t2(" \u4E2A\u5206\u7EC4", " groups") : t2(" \u7BC7\u7B14\u8BB0", " notes")) : p.source === "quick" ? t2("\u9ED8\u8BA4\u4E0E\u4E34\u65F6\u7D20\u6750", "Default + local") : p.source === "group" ? p.group || t2("\u6307\u5B9A\u5206\u7EC4", "Group") : p.source === "local" ? t2("\u672C\u7BC7", "This note") : p.source === "file" ? p.file || t2("\u6765\u6E90\u7B14\u8BB0", "Source note") : p.source === "default" ? t2("\u9ED8\u8BA4\u7B14\u8BB0", "Default note") : p.id === "browse" ? t2("\u5206\u7EC4", "Groups") : t2("\u5168\u90E8\u7D20\u6750", "All snippets")
+        });
+        icon(el, "arrow-right");
+        el.createSpan({
+          text: p.mode === "pick" ? t2("\u6309\u952E\u9009\u62E9", "Select by key") : t2("\u8F93\u5165\u641C\u7D22\u8BCD", "Type to search")
+        });
+        const desc = {
+          smart: t2(
+            "\u5E38\u7528\u9879\u9760\u524D\uFF0C\u7CBE\u786E\u522B\u540D\u4F18\u5148\u3002",
+            "Frequently used first, exact aliases first when searching."
+          ),
+          original: t2(
+            "\u4FDD\u7559\u7D20\u6750\u5728\u7B14\u8BB0\u4E2D\u7684\u6392\u5217\u987A\u5E8F\u3002",
+            "Keep the order of the source note."
+          ),
+          recent: t2("\u521A\u63D2\u5165\u7684\u7D20\u6750\u9760\u524D\u3002", "Latest insertions appear first."),
+          frequent: t2("\u6309\u6210\u529F\u63D2\u5165\u7684\u6B21\u6570\u6392\u5217\u3002", "Rank by insertion count."),
+          fixed: t2(
+            "\u6BCF\u4E2A\u952E\u4F4D\u5BF9\u5E94\u56FA\u5B9A\u7D20\u6750\uFF0C\u4E0D\u968F\u4F7F\u7528\u6B21\u6570\u6539\u53D8\u3002",
+            "Bindings stay put as usage changes."
+          )
+        };
+        el.createDiv({ cls: "ns-help", text: desc[p.sort] });
+      }
+      footer() {
+        new Setting(this.contentEl).setClass("ns-profile-footer").addButton(
+          (b) => b.setButtonText(t2("\u53D6\u6D88", "Cancel")).onClick(() => this.close())
+        ).addButton(
+          (b) => b.setCta().setButtonText(t2("\u4FDD\u5B58", "Save")).onClick(() => this.save())
+        );
+      }
+      async save() {
+        const p = this.p, s = {
+          ...this.plugin.settings,
+          profiles: [...this.plugin.settings.profiles]
+        };
+        if (this.global) {
+          if (warnKeys(p)) return;
+          s.keys = p;
+        } else {
+          if (warnKeys(keysFor(s, p))) return;
+          if (!Number.isInteger(p.limit ?? 0) || (p.limit ?? 0) < 0)
+            return new Notice2(
+              t2("\u5019\u9009\u6570\u987B\u4E3A\u975E\u8D1F\u6574\u6570", "Use a nonnegative integer limit")
+            );
+          if (builtin.includes(p.id)) {
+            const { id, trigger, ...opts } = p;
+            if (opts.source === "quick") delete opts.source;
+            s[id === "search" ? "primary" : "browser"] = opts;
+          } else {
+            if (!p.name || s.profiles.some((x) => x.name === p.name && x.id !== p.id))
+              return new Notice2(t2("\u8BF7\u8F93\u5165\u552F\u4E00\u7684\u65B9\u6848\u540D", "Choose a unique name"));
+            if (/\s/.test(p.trigger))
+              return new Notice2(t2("\u89E6\u53D1\u7B26\u4E0D\u80FD\u542B\u7A7A\u683C", "No whitespace in triggers"));
+            if (["file", "group"].includes(p.source)) {
+              const files = new Set(
+                [...this.plugin.sources.keys()].map((f) => f.path)
+              );
+              const available = p.source === "group" ? new Set(
+                this.plugin.index.headings.map(
+                  (h) => JSON.stringify([h.source.path, h.path.join("/")])
+                )
+              ) : null;
+              if (!p.file || p.source === "group" && !p.group)
+                return new Notice2(t2("\u8BF7\u81F3\u5C11\u52FE\u9009\u4E00\u9879", "Select at least one match"));
+              const seen = /* @__PURE__ */ new Set();
+              for (const target of profileTargets(p)) {
+                if (!files.has(target.file))
+                  return new Notice2(
+                    t2("\u8BF7\u9009\u62E9\u5DF2\u542F\u7528\u7684\u6765\u6E90\u7B14\u8BB0", "Choose an enabled source")
+                  );
+                const id = JSON.stringify([
+                  target.file,
+                  p.source === "group" ? target.group : ""
+                ]);
+                if (available && !available.has(id))
+                  return new Notice2(
+                    t2(
+                      "\u8BF7\u5728\u300C\u53EA\u770B\u5DF2\u9009\u300D\u4E2D\u79FB\u9664\u4E0D\u53EF\u7528\u7684\u5206\u7EC4",
+                      "Remove unavailable groups under Selected only"
+                    )
+                  );
+                if (seen.has(id))
+                  return new Notice2(
+                    t2("\u8BF7\u79FB\u9664\u91CD\u590D\u7684\u8303\u56F4", "Remove the duplicate scope")
+                  );
+                seen.add(id);
+              }
+            }
+            if (p.sort === "fixed" && (!keysFor(s, p).direct || !p.slots.slice(0, keysFor(s, p).direct.length).some(Boolean)))
+              return new Notice2(
+                t2("\u8BF7\u81F3\u5C11\u7ED1\u5B9A\u4E00\u4E2A\u76F4\u9009\u952E", "Assign at least one direct key")
+              );
+            const draft = {
+              ...s,
+              profiles: s.profiles.some((x) => x.id === p.id) ? s.profiles.map((x) => x.id === p.id ? p : x) : [...s.profiles, p]
+            };
+            if (require_resolve().editConflict(this.tab, draft, () => this.close()))
+              return;
+            if (p.trigger && profiles2(s).some(
+              (x) => x.id !== p.id && x.trigger && (starts(x.trigger, p.trigger, s.dualTriggers) || starts(p.trigger, x.trigger, s.dualTriggers))
+            ))
+              new Notice2(
+                t2(
+                  "\u5B58\u5728\u5171\u540C\u524D\u7F00\uFF0C\u5B8C\u6574\u8F93\u5165\u65F6\u4F18\u5148\u4F7F\u7528\u8F83\u957F\u7684\u89E6\u53D1\u7B26",
+                  "Shared prefix. The longest matching trigger takes precedence."
+                )
+              );
+            const i = s.profiles.findIndex((x) => x.id === p.id);
+            if (i < 0) s.profiles.push(p);
+            else s.profiles[i] = p;
+          }
+        }
+        if (await update(this.tab, s)) this.close();
+      }
+      onClose() {
+        this.contentEl.empty();
+      }
+    };
+    async function update(tab, next) {
+      try {
+        await tab.plugin.replaceConfig(next);
+      } catch (error) {
+        new Notice2(error.message);
+        tab.display();
+        return false;
+      }
+      tab.display();
+      return true;
+    }
+    function presetList() {
+      return [
+        [t2("\u81EA\u5B9A\u4E49", "Custom"), "all", "smart", "search"],
+        [t2("\u672C\u7BC7\u901F\u9009", "This note"), "local", "recent", "pick"],
+        [t2("\u56FA\u5B9A\u6536\u85CF", "Favorites"), "all", "fixed", "pick"],
+        [t2("\u6700\u8FD1\u4F7F\u7528", "Recently used"), "all", "recent", "pick"],
+        [t2("\u4F7F\u7528\u9891\u7387", "Most used"), "all", "frequent", "pick"],
+        [t2("\u6307\u5B9A\u5206\u7EC4", "Group"), "group", "original", "search"],
+        [t2("\u6570\u5B66\u7B26\u53F7\u9762\u677F", "Symbols"), "group", "fixed", "pick"]
+      ];
+    }
+    function profileSettings(tab, el) {
+      const plugin = tab.plugin, s = plugin.settings;
+      const top = section(el, t2("\u6211\u7684\u65B9\u6848", "My profiles"));
+      const presets = presetList();
+      function create(i) {
+        const [name, source, sort, mode] = presets[i];
+        const draft = {
+          id: crypto.randomUUID(),
+          name,
+          source,
+          sort,
+          mode,
+          trigger: "",
+          enabled: true
+        };
+        if (i === 6) draft.keys = { ...baseKeys, direct: "asdfghjkl" };
+        new ProfileModal(tab, draft).open();
+      }
+      button(
+        top,
+        t2("\u81EA\u5B9A\u4E49\u65B9\u6848", "Custom profile"),
+        () => create(0),
+        "plus",
+        "mod-cta"
+      );
+      const group = el.createDiv({ cls: "ns-existing" });
+      for (const p of [...profiles2(s).slice(0, 2), ...s.profiles]) {
+        const core = builtin.includes(p.id);
+        const cmd = p.id === "search" ? "search-snippets" : p.id === "browse" ? "browse-snippet-headings" : "profile-" + p.id;
+        const row = new Setting(group).setName(title(p)).setDesc(
+          [
+            sorts()[p.sort],
+            p.mode === "pick" ? t2("\u6253\u5F00\u5373\u9009", "Select first") : t2("\u6253\u5F00\u540E\u641C\u7D22", "Type to search")
+          ].join("  \xB7  ")
+        );
+        const badge = row.settingEl.createDiv({ cls: "ns-badge" });
+        row.settingEl.prepend(badge);
+        keys(badge, [
+          p.trigger && s.characterTriggers ? p.trigger : t2("\u547D\u4EE4", "Command")
+        ]);
+        if (!core)
+          row.addToggle(
+            (b) => b.setValue(p.enabled !== false).onChange((v) => {
+              void update(tab, {
+                ...s,
+                profiles: s.profiles.map(
+                  (item) => item.id === p.id ? { ...item, enabled: v } : item
+                )
+              });
+            })
+          );
+        row.addButton(
+          (b) => b.setButtonText(t2("\u7F16\u8F91", "Edit")).onClick(() => new ProfileModal(tab, p).open())
+        );
+        row.addExtraButton(
+          (b) => b.setIcon("copy").setTooltip(t2("\u590D\u5236\u65B9\u6848", "Duplicate")).onClick(
+            () => new ProfileModal(tab, {
+              ...p,
+              id: crypto.randomUUID(),
+              name: title(p) + " 2",
+              enabled: true,
+              trigger: ""
+            }).open()
+          )
+        );
+        if (!core)
+          row.addExtraButton(
+            (b) => b.setIcon("trash").setTooltip(t2("\u5220\u9664\u65B9\u6848\uFF0C\u4E0D\u5220\u9664\u7D20\u6750", "Remove profile only")).onClick(() => {
+              const { captions } = describeShortcut(plugin, cmd);
+              if (!row.settingEl.hasClass("ns-confirm")) {
+                row.settingEl.addClass("ns-confirm");
+                row.setDesc(
+                  t2(
+                    "\u518D\u70B9\u4E00\u6B21\u5220\u9664\u6B64\u65B9\u6848\uFF0C\u7D20\u6750\u4F1A\u4FDD\u7559",
+                    "Click again to remove this profile only"
+                  ) + (captions.length ? t2(
+                    "\u3002\u5220\u9664\u540E\u53EF\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u6E05\u7406\u5931\u6548\u5FEB\u6377\u952E ",
+                    ". After deletion, review unused hotkeys in Controls: "
+                  ) + captions.join(", ") : "")
+                );
+                return;
+              }
+              void update(tab, {
+                ...s,
+                profiles: s.profiles.filter((v) => v.id !== p.id)
+              });
+            })
+          );
+        if (!core && p.enabled !== false) shortcutButton(plugin, row, cmd);
+      }
+      section(
+        el,
+        t2("\u4ECE\u9884\u8BBE\u521B\u5EFA", "Start from a preset"),
+        t2("\u9009\u62E9\u7528\u9014\uFF0C\u518D\u8BBE\u89E6\u53D1\u7B26\u6216\u5FEB\u6377\u952E", "Choose a use, then a trigger or hotkey")
+      );
+      const tiles = el.createDiv({ cls: "ns-presets" });
+      const options = [
+        [
+          1,
+          "file-text",
+          t2("\u53EA\u770B\u672C\u7BC7\u6216\u672C\u767D\u677F\u7684\u7D20\u6750", "Note or canvas snippets only")
+        ],
+        [6, "sigma", t2("\u7ED9\u5206\u7EC4\u91CC\u7684\u7B26\u53F7\u7ED1\u5B9A\u5B57\u6BCD", "Assign letters to symbols")],
+        [2, "pin", t2("\u8BA9\u6BCF\u4E2A\u952E\u59CB\u7EC8\u5BF9\u5E94\u540C\u4E00\u6761", "Keep favorite items in place")],
+        [3, "history", t2("\u521A\u63D2\u5165\u8FC7\u7684\u6392\u5728\u524D\u9762", "Last inserted first")],
+        [4, "chart-no-axes-column", t2("\u4F18\u5148\u663E\u793A\u5E38\u7528\u7D20\u6750", "Most inserted first")],
+        [
+          5,
+          "folder-tree",
+          t2(
+            "\u9009\u62E9\u591A\u7BC7\u6765\u6E90\u4E2D\u7684\u5206\u7EC4\u53CA\u5B50\u5206\u7EC4",
+            "Search groups and children across notes"
+          )
+        ]
+      ];
+      for (const [i, ico, desc] of options) {
+        const b = button(tiles, "", () => create(i), ico);
+        b.dataset.preset = String(i);
+        const info = b.createSpan();
+        info.createEl("strong", { text: presets[i][0] });
+        info.createDiv({ cls: "ns-help", text: desc });
+        icon(b, "plus");
+      }
+    }
+    function usageSettings(tab, more) {
+      const plugin = tab.plugin, s = plugin.settings;
+      new Setting(more).setName(t2("\u901A\u7528\u9009\u62E9\u6309\u952E", "Selection keys")).setDesc(
+        t2(
+          "\u9009\u62E9\u6A21\u5F0F\u4E0B\u53EF\u7528\u5B57\u6BCD\u5BFC\u822A\u6216\u76F4\u63A5\u63D2\u5165\u3002\u6BCF\u5957\u65B9\u6848\u4E5F\u53EF\u5355\u72EC\u8BBE\u7F6E\u3002",
+          "Navigate or insert with letters in selection mode. You can override keys per profile."
+        )
+      ).addButton(
+        (b) => b.setButtonText(t2("\u81EA\u5B9A\u4E49", "Customize")).onClick(() => new ProfileModal(tab, keysFor(s), true).open())
+      );
+      new Setting(more).setName(t2("\u8BB0\u5F55\u4F7F\u7528\u60C5\u51B5", "Remember insertions")).setDesc(
+        t2(
+          "\u4EC5\u6210\u529F\u63D2\u5165\u65F6\u8BB0\u5F55\u6B21\u6570\u548C\u65F6\u95F4\uFF0C\u4F9B\u6392\u5E8F\u4F7F\u7528\u3002\u5173\u95ED\u540E\u505C\u6B62\u65B0\u589E\u8BB0\u5F55\u3002",
+          "Counts and times successful insertions for ranking. Turn off to stop recording."
+        )
+      ).addToggle(
+        (b) => b.setValue(s.track !== false).onChange((v) => tab.save("track", v))
+      );
+      new Setting(more).setName(t2("\u6E05\u7A7A\u4F7F\u7528\u8BB0\u5F55", "Clear usage history")).setDesc(
+        t2("\u4FDD\u7559\u672C\u7BC7\u7D20\u6750\u548C\u56FA\u5B9A\u952E\u4F4D\u3002", "Preserves local snippets and bindings.")
+      ).addButton((b) => {
+        let armed = false;
+        b.setButtonText(t2("\u6E05\u7A7A", "Clear")).onClick(() => {
+          if (!armed) {
+            armed = true;
+            b.setButtonText(t2("\u786E\u8BA4\u6E05\u7A7A", "Confirm"));
+            return;
+          }
+          void update(tab, {
+            ...plugin.settings,
+            library: { ...plugin.library, usage: {} }
+          });
+        });
+      });
+    }
+    module2.exports = { profileSettings, usageSettings };
+  }
+});
+
 // src/slot-plan.js
 var require_slot_plan = __commonJS({
   "src/slot-plan.js"(exports2, module2) {
@@ -6508,7 +8619,7 @@ var require_slot_plan = __commonJS({
         }
         if (keyError(p.keys) || p.slots[i])
           throw Error(
-            t2("\u6309\u952E\u51B2\u7A81\u6216\u9762\u677F\u5DF2\u6EE1", "Key conflict or full panel") + " \xB7 " + p.name + " \xB7 " + k
+            require_conflicts().keyMessage(p.keys, t2) || t2("\u6309\u952E\u51B2\u7A81\u6216\u9762\u677F\u5DF2\u6EE1", "Key conflict or full panel") + " \xB7 " + p.name + " \xB7 " + k
           );
         p.slots[i] = r.key;
       }
@@ -6530,11 +8641,18 @@ var require_batch_slots = __commonJS({
       const p = tab.plugin;
       new Setting(el).setName(t2("\u5728\u5019\u9009\u4E2D\u63D0\u4F9B\u7ED1\u952E", "Offer key binding in suggestions")).setDesc(
         t2(
-          "Ctrl/\u2318 + Shift + B \u6253\u5F00\u7ED1\u952E\u3002\u5173\u95ED\u540E\u9690\u85CF\u5165\u53E3\u5E76\u505C\u7528\u8FD9\u4E2A\u5FEB\u6377\u952E\uFF0C\u5DF2\u7ED1\u952E\u4ECD\u53EF\u7528\u3002",
-          "Ctrl/\u2318 + Shift + B binds a key. Turning this off hides the action and disables its shortcut. Existing bindings still work."
+          "\u5728\u300C\u6309\u952E\u4E0E\u7F16\u8F91\u300D\u53EF\u8BBE\u7F6E\u7ED1\u952E\u5FEB\u6377\u952E\u3002\u5173\u95ED\u540E\u9690\u85CF\u5165\u53E3\u5E76\u505C\u7528\u8FD9\u4E2A\u5FEB\u6377\u952E\uFF0C\u5DF2\u7ED1\u952E\u4ECD\u53EF\u7528\u3002",
+          "Assign a shortcut in Keys and editing. Turning this off hides the action and disables its shortcut. Existing bindings still work."
         )
       ).addToggle(
-        (b) => b.setValue(p.settings.showBind === true).onChange((v) => tab.save("showBind", v))
+        (b) => b.setValue(p.settings.showBind === true).onChange((v) => tab.setFeature("showBind", v))
+      );
+      button(
+        el,
+        t2("\u7EC3\u4E60\u7ED1\u952E", "Practice binding"),
+        () => p.openPractice("advanced", "slots"),
+        "play",
+        "ns-link"
       );
       const rows = inventory(p.index, p.settings);
       if (!rows.length) {
@@ -6650,6 +8768,7 @@ var require_batch_slots = __commonJS({
 // src/settings.js
 var require_settings = __commonJS({
   "src/settings.js"(exports2, module2) {
+    var { editConflict } = require_resolve();
     var {
       PluginSettingTab,
       Setting,
@@ -6658,7 +8777,7 @@ var require_settings = __commonJS({
       normalizePath
     } = require("obsidian");
     var { shortcutButton, showUnused } = require_hotkeys();
-    var { enabled: enabled2, toggleModule, changeBase } = require_features();
+    var { enabled: enabled2, toggleModule, changeBase, guideFor } = require_features();
     var triggerCommands = {
       trigger: "search-snippets",
       browseTrigger: "browse-snippet-headings",
@@ -6713,6 +8832,21 @@ var require_settings = __commonJS({
           this.sourceInfo();
         if (this.page === "typing") this.keyHints();
       }
+      async setFeature(key, value) {
+        const p = this.plugin;
+        const next = ["showBind", "allowPreview", "manualZoom"].includes(key) ? { ...p.settings, [key]: value } : toggleModule(p.settings, key, value);
+        const lesson = guideFor(next, key, value);
+        try {
+          await p.replaceConfig(next);
+        } catch (error) {
+          new Notice2(error.message);
+          this.display();
+          return;
+        }
+        if (!this.containerEl.isConnected) return;
+        this.display();
+        if (lesson) p.openPractice("advanced", lesson, true);
+      }
       async createSample() {
         if (this.creating) return;
         this.creating = true;
@@ -6750,9 +8884,18 @@ var require_settings = __commonJS({
           input.inputEl.addEventListener("change", async () => {
             const value = input.getValue().trim();
             const error = validate(value);
-            if (error) {
-              new Notice2(error);
+            if (key === "aliasSeparator" && !error && editConflict(this, { ...this.plugin.settings, aliasSeparator: value })) {
               input.setValue(this.plugin.settings[key]);
+              return;
+            }
+            if (error) {
+              input.setValue(this.plugin.settings[key]);
+              if ((key === "trigger" || key.endsWith("Trigger")) && editConflict(
+                this,
+                key === "trigger" ? changeBase(this.plugin.settings, value) : { ...this.plugin.settings, [key]: value }
+              ))
+                return;
+              new Notice2(error);
               return;
             }
             const normalized = key === "sourceTag" && value ? "#" + value.replace(/^#/, "") : value;
@@ -6932,69 +9075,8 @@ var require_settings = __commonJS({
         section(el, t2("\u6253\u5F00\u5019\u9009", "Open suggestions"));
         this.hints = el.createDiv({ cls: "ns-hints" });
         this.keyHints();
+        require_hotkeys().showHotkeyConflicts(p, el);
         showUnused(this, el);
-        new Setting(el).setName(t2("\u5019\u9009\u6D4F\u89C8\u65B9\u5F0F", "Browse results")).addDropdown(
-          (d) => d.addOption("scroll", t2("\u8FDE\u7EED\u6EDA\u52A8", "Scroll")).addOption("page", t2("\u5206\u9875", "Pages")).setValue(p.settings.paging ? "page" : "scroll").onChange(async (v) => {
-            await this.save("paging", v === "page");
-            this.display();
-          })
-        );
-        if (p.settings.paging) {
-          for (const [k, other, title, fallback] of [
-            [
-              "pagePrev",
-              "pageNext",
-              t2("\u4E0A\u4E00\u9875\u5B57\u7B26", "Previous page character"),
-              "PageUp"
-            ],
-            [
-              "pageNext",
-              "pagePrev",
-              t2("\u4E0B\u4E00\u9875\u5B57\u7B26", "Next page character"),
-              "PageDown"
-            ]
-          ]) {
-            new Setting(el).setName(title).setDesc(
-              t2(
-                "\u591A\u9875\u65F6\u4F18\u5148\u7528\u4E8E\u7FFB\u9875\u3002\u7559\u7A7A\u4ECD\u53EF\u6309 ",
-                "Reserved while multiple pages are available. Always available: "
-              ) + fallback
-            ).addText((b) => {
-              b.setValue(p.settings[k] || "").setPlaceholder(fallback);
-              b.inputEl.addEventListener("change", async () => {
-                const v = b.inputEl.value;
-                if (v && (!/^\S$/u.test(v) || fold(v, p.settings.dualTriggers) === fold(p.settings[other] || "", p.settings.dualTriggers) || v === "/" || v === p.settings.aliasSeparator || [
-                  p.settings.browseTrigger,
-                  p.settings.hereTrigger,
-                  p.settings.locationTrigger,
-                  p.settings.vaultTrigger
-                ].some((x) => x && x === p.settings.trigger + v))) {
-                  new Notice2(
-                    t2(
-                      "\u8BF7\u586B\u4E00\u4E2A\u4E0D\u4E0E\u53E6\u4E00\u7FFB\u9875\u952E\u6216\u641C\u7D22\u7B26\u53F7\u51B2\u7A81\u7684\u5B57\u7B26\u3002",
-                      "Use one character distinct from the other page key and search delimiters."
-                    )
-                  );
-                  b.setValue(p.settings[k]);
-                  return;
-                }
-                await this.save(k, v);
-              });
-            });
-          }
-        }
-        new Setting(el).setName(t2("\u5019\u9009\u7A97\u53E3\u663E\u793A\u884C\u6570", "Visible suggestion rows")).setDesc(
-          t2(
-            "\u9ED8\u8BA4 6 \u884C\u3002\u5206\u9875\u65F6\u300C\u81EA\u52A8\u300D\u6309\u6BCF\u9875 6 \u6761\u3002\u957F\u5185\u5BB9\u53EF\u5728\u9875\u5185\u6EDA\u52A8\u3002",
-            "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews."
-          )
-        ).addDropdown((d) => {
-          d.addOption("0", t2("\u81EA\u52A8", "Auto"));
-          for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
-          d.setValue(String(p.settings.visibleRows ?? 6)).onChange(
-            (v) => this.save("visibleRows", Number(v))
-          );
-        });
         new Setting(el).setName(t2("\u8F93\u5165\u5B57\u7B26\u65F6\u89E6\u53D1", "Open suggestions when typing triggers")).setDesc(
           t2(
             "\u5173\u95ED\u540E\u53EA\u4F7F\u7528\u547D\u4EE4\u6216\u5FEB\u6377\u952E\u3002",
@@ -7020,6 +9102,8 @@ var require_settings = __commonJS({
             } catch (e) {
               p.settings.dualTriggers = !enabled3;
               b.setValue(!enabled3);
+              if (enabled3 && editConflict(this, { ...p.settings, dualTriggers: true }))
+                return;
               new Notice2(e.message);
             }
           })
@@ -7055,7 +9139,6 @@ var require_settings = __commonJS({
             "Use a non-empty separator without spaces or slashes."
           ) : ""
         );
-        section(el, t2("\u786E\u8BA4\u4E0E\u7F16\u8F91", "Insert and edit"));
         new Setting(el).setName(t2("\u5019\u9009\u786E\u8BA4\u952E", "Accept suggestion")).setDesc(
           t2(
             "\u641C\u7D22\u8BCD\u5E38\u5E26\u7A7A\u683C\u65F6\u9009\u300C\u4EC5\u56DE\u8F66\u300D\u3002\u4E5F\u53EF\u7528 Shift + \u7A7A\u683C\u8F93\u5165\u7A7A\u683C\u3002",
@@ -7064,6 +9147,170 @@ var require_settings = __commonJS({
         ).addDropdown(
           (d) => d.addOption("both", t2("\u56DE\u8F66\u6216\u7A7A\u683C", "Enter or Space")).addOption("enter", t2("\u4EC5\u56DE\u8F66", "Enter only")).addOption("space", t2("\u4EC5\u7A7A\u683C", "Space only")).setValue(p.settings.confirmKey).onChange((v) => this.save("confirmKey", v))
         );
+        section(el, t2("\u5019\u9009\u4E0E\u9884\u89C8", "Results and preview"));
+        const browse = new Setting(el);
+        browse.settingEl.addClass("ns-browse-setting");
+        browse.setName(t2("\u5019\u9009\u6D4F\u89C8\u65B9\u5F0F", "Browse results")).addDropdown(
+          (d) => d.addOption("scroll", t2("\u8FDE\u7EED\u6EDA\u52A8", "Scroll")).addOption("page", t2("\u5206\u9875", "Pages")).setValue(p.settings.paging ? "page" : "scroll").onChange(async (v) => {
+            await this.save("paging", v === "page");
+            this.display();
+            this.pane.querySelector(".ns-browse-setting select")?.focus({ preventScroll: true });
+          })
+        );
+        new Setting(el).setName(t2("\u5019\u9009\u7A97\u53E3\u663E\u793A\u884C\u6570", "Visible suggestion rows")).setDesc(
+          t2(
+            "\u9ED8\u8BA4 6 \u884C\u3002\u5206\u9875\u65F6\u300C\u81EA\u52A8\u300D\u6309\u6BCF\u9875 6 \u6761\u3002\u957F\u5185\u5BB9\u53EF\u5728\u9875\u5185\u6EDA\u52A8\u3002",
+            "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews."
+          )
+        ).addDropdown((d) => {
+          d.addOption("0", t2("\u81EA\u52A8", "Auto"));
+          for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
+          d.setValue(String(p.settings.visibleRows ?? 6)).onChange(
+            (v) => this.save("visibleRows", Number(v))
+          );
+        });
+        if (p.settings.paging) {
+          for (const [k, other, title, fallback] of [
+            [
+              "pagePrev",
+              "pageNext",
+              t2("\u4E0A\u4E00\u9875\u5B57\u7B26", "Previous page character"),
+              "PageUp"
+            ],
+            [
+              "pageNext",
+              "pagePrev",
+              t2("\u4E0B\u4E00\u9875\u5B57\u7B26", "Next page character"),
+              "PageDown"
+            ]
+          ]) {
+            const pageRow = new Setting(el);
+            pageRow.setName(title).setDesc(
+              t2(
+                "\u4E0E\u89E6\u53D1\u7B26\u6216\u9009\u62E9\u6309\u952E\u51B2\u7A81\u65F6\uFF0C\u6539\u7528 ",
+                "If a trigger or selection key takes priority, use "
+              ) + fallback
+            ).addText((b) => {
+              b.setValue(p.settings[k] || "").setPlaceholder(fallback);
+              pageRow.settingEl.addClass("ns-page-row");
+              const hint = pageRow.settingEl.createDiv({ cls: "ns-page-owner" });
+              const explain = () => {
+                hint.empty();
+                const owners = require_conflicts().pageOwners(
+                  p.settings,
+                  b.inputEl.value,
+                  t2
+                );
+                hint.hidden = !owners.length;
+                if (!owners.length) return;
+                hint.createSpan({
+                  text: t2(
+                    "\u4EE5\u4E0B\u64CD\u4F5C\u4F18\u5148\uFF0C\u7FFB\u9875\u53EF\u6309 ",
+                    "These actions take priority. Use "
+                  ) + fallback + " \xB7 " + owners.join(" / ")
+                });
+                button(hint, t2("\u6539\u7FFB\u9875\u952E", "Change page key"), () => {
+                  b.inputEl.focus();
+                  b.inputEl.select();
+                });
+              };
+              explain();
+              b.inputEl.addEventListener("input", explain);
+              b.inputEl.addEventListener("change", async () => {
+                const v = b.inputEl.value;
+                const norm = (x) => fold(x || "", p.settings.dualTriggers);
+                if (v && (norm(v) === norm(p.settings[other]) || norm(v) === norm(p.settings.aliasSeparator))) {
+                  b.setValue(p.settings[k]);
+                  explain();
+                  editConflict(this, { ...p.settings, [k]: v });
+                  return;
+                }
+                const owner = v && norm(v) === "/" ? t2("\u8DEF\u5F84\u5206\u9694\u7B26", "Path separator") : null;
+                if (v && (!/^\S$/u.test(v) || owner)) {
+                  new Notice2(
+                    owner ? title + "\u300C" + v + "\u300D \u2194 " + owner : t2(
+                      "\u8BF7\u586B\u5355\u4E2A\u975E\u7A7A\u767D\u5B57\u7B26\u3002",
+                      "Enter one non-space character."
+                    )
+                  );
+                  b.setValue(p.settings[k]);
+                  explain();
+                  b.inputEl.focus();
+                  b.inputEl.select();
+                  return;
+                }
+                await this.save(k, v);
+              });
+            });
+          }
+        }
+        const box = el.createDiv({ cls: "ns-preview-options" });
+        for (const [feature, topic, title, description] of [
+          [
+            "allowPreview",
+            "reader",
+            t2("\u5C55\u5F00\u7D20\u6750", "Expand snippets"),
+            t2(
+              "\u5728\u64CD\u4F5C\u680F\u9009\u300C\u5C55\u5F00\u300D\u3002\u53EF\u7F16\u8F91\u7D20\u6750\u6309\u4E24\u6B21 \u2192 \u540E\u56DE\u8F66\u3002Tab \u5207\u6362\u6E32\u67D3\u3001\u6E90\u7801\u4E0E\u516C\u5F0F\u9002\u5BBD\u3002",
+              "Choose Expand from \u22EF. For editable snippets press Right twice, then Enter. Tab cycles rendered, source and fit views."
+            )
+          ],
+          [
+            "manualZoom",
+            "zoom",
+            t2("\u624B\u52A8\u7F29\u653E", "Manual zoom"),
+            t2(
+              "\u9884\u89C8\u4E2D\u663E\u793A\u7F29\u5C0F\u3001\u590D\u4F4D\u548C\u653E\u5927\u3002\u81EA\u52A8\u9002\u5BBD\u4E0D\u53D7\u5F71\u54CD\u3002",
+              "Show zoom out, reset and zoom in. Fit works independently."
+            )
+          ]
+        ]) {
+          if (feature === "manualZoom" && !p.settings.allowPreview) continue;
+          const parent = feature === "manualZoom" ? box.createDiv({ cls: "ns-zoom-child" }) : box;
+          const row = new Setting(parent).setName(title).setDesc(description).addToggle(
+            (b) => b.setValue(!!p.settings[feature]).onChange((v) => this.setFeature(feature, v))
+          );
+          row.settingEl.dataset.feature = feature;
+          const practice = button(
+            parent,
+            t2("\u7EC3\u4E60", "Try it") + " \xB7 " + title,
+            () => p.openPractice("advanced", topic),
+            "play",
+            "ns-link"
+          );
+          practice.dataset.demo = topic;
+        }
+        const guide = el.createEl("details", { cls: "ns-details ns-preview-keys" });
+        guide.createEl("summary", { text: t2("\u9884\u89C8\u5FEB\u6377\u952E", "Preview hotkeys") });
+        guide.createDiv({
+          cls: "ns-help",
+          text: t2(
+            "\u70B9\u51FB\u53F3\u4FA7\u6309\u94AE\u524D\u5F80 Obsidian \u5FEB\u6377\u952E\u8BBE\u7F6E\u3002Esc \u8FD4\u56DE\u4E0A\u4E00\u5C42\u3002",
+            "Open Hotkeys with the buttons below. Esc goes back one level."
+          )
+        });
+        const { rowActions } = require_keyboard();
+        const { actions, allowed } = require_detail();
+        const availableViews = Object.entries(actions).filter(
+          ([id]) => allowed(p.settings, id)
+        );
+        guide.hidden = !p.settings.allowPreview;
+        for (const [key, labels] of availableViews)
+          shortcutButton(
+            p,
+            new Setting(guide).setName(t2(...labels)),
+            "preview-" + key
+          );
+        section(el, t2("\u7F16\u8F91\u4E0E\u5220\u9664", "Edit and delete"));
+        const commands = Object.entries(rowActions).filter(
+          ([id]) => id !== "bind" || enabled2(p.settings, "custom") && p.settings.showBind
+        );
+        for (const [key, labels] of commands)
+          shortcutButton(
+            p,
+            new Setting(el).setName(t2(...labels)),
+            "candidate-" + key
+          );
         new Setting(el).setName(t2("\u7CBE\u7B80\u7F16\u8F91\u7A97\u53E3", "Compact editor")).setDesc(
           t2(
             "\u5728\u540C\u4E00\u6587\u672C\u6846\u7F16\u8F91\u5206\u7EC4\u8DEF\u5F84\u3001\u7D20\u6750\u539F\u6587\u548C\u522B\u540D\u3002",
@@ -7074,8 +9321,8 @@ var require_settings = __commonJS({
         );
         new Setting(el).setName(t2("\u70B9\u51FB\u5220\u9664\u524D\u786E\u8BA4", "Confirm snippet deletion")).setDesc(
           t2(
-            "\u9996\u6B21\u70B9\u51FB\u9009\u4E2D\u5220\u9664\uFF0C\u518D\u70B9\u4E00\u6B21\u6216\u6309 Enter \u786E\u8BA4\u3002Esc \u53D6\u6D88\u3002",
-            "Press Right twice to select Delete. Enter confirms. Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms."
+            "\u5F00\u542F\u540E\uFF0C\u7528 \u2190 \u2192 \u9009\u4E2D\u5220\u9664\uFF0C\u6309 Enter \u540E\u518D\u6309\u4E00\u6B21\u786E\u8BA4\u3002\u9F20\u6807\u9700\u70B9\u4E24\u6B21\u3002\u5207\u6362\u64CD\u4F5C\u6216\u6309 Esc \u53D6\u6D88\u3002",
+            "When enabled, use \u2190 \u2192 to select Delete, then press Enter twice or click Delete twice. Switch actions or press Esc to cancel."
           )
         ).addToggle(
           (b) => b.setValue(p.settings.confirmDelete).onChange((v) => this.save("confirmDelete", v))
@@ -7084,9 +9331,34 @@ var require_settings = __commonJS({
         more.createEl("summary", {
           text: t2("\u5019\u9009\u6309\u952E\u4E0E\u5360\u4F4D\u7B26\u901F\u67E5", "Selection keys and fields")
         });
+        const jump = button(
+          more,
+          t2("\u9884\u89C8\u5FEB\u6377\u952E", "Preview hotkeys"),
+          () => {
+            guide.open = true;
+            guide.querySelector("summary").focus();
+            guide.scrollIntoView({ block: "nearest" });
+          },
+          "keyboard",
+          "ns-link"
+        );
+        const { shortcutText } = require_hotkeys();
+        jump.hidden = guide.hidden;
+        jump.title = t2("\u5728\u4E0A\u65B9\u4FEE\u6539\u9884\u89C8\u5FEB\u6377\u952E", "Edit preview shortcuts above");
         for (const [label, action] of [
-          ["\u2192  Enter", t2("\u7F16\u8F91\u9009\u4E2D\u7684\u53EF\u5199\u7D20\u6750", "Edit writable item")],
-          ["\u2192  \u2192  Enter", t2("\u5220\u9664\u9009\u4E2D\u7684\u53EF\u5199\u7D20\u6750", "Delete writable item")],
+          ...availableViews.map(([key, labels]) => [
+            shortcutText(p, "preview-" + key),
+            t2(...labels)
+          ]),
+          [
+            "\u2190 \u2192",
+            t2(
+              "\u2192 \u6253\u5F00\u64CD\u4F5C\uFF0C\u5DE6\u53F3\u5207\u6362\u3002\u9996\u9879\u6309 \u2190 \u6216\u6309 Esc \u8FD4\u56DE",
+              "Right opens actions. Move with \u2190 \u2192. Esc or Left at the first action returns."
+            )
+          ],
+          ["Enter", t2("\u6267\u884C\u5F53\u524D\u52A8\u4F5C", "Run selected action")],
+          ...p.settings.allowPreview ? [["Tab / Shift+Tab", t2("\u9884\u89C8\u4E2D\u5207\u6362\u89C6\u56FE", "Switch preview views")]] : [],
           [
             "\u2190 / Alt + \u2191",
             t2(
@@ -7094,13 +9366,10 @@ var require_settings = __commonJS({
               "Back to the previous search and selection"
             )
           ],
-          [
-            "Ctrl + Shift + E",
-            t2(
-              "\u7F16\u8F91\u5F53\u524D\u7D20\u6750\uFF0CCtrl/\u2318 + Enter \u4FDD\u5B58",
-              "Edit item. Ctrl/\u2318 + Enter saves"
-            )
-          ],
+          ...commands.map(([key, labels]) => [
+            shortcutText(p, "candidate-" + key),
+            t2(...labels)
+          ]),
           [
             "Tab",
             t2(
@@ -7109,7 +9378,7 @@ var require_settings = __commonJS({
             )
           ],
           ["Shift + Tab", t2("\u56DE\u5230\u4E0A\u4E00\u5904", "Previous field")],
-          ["Esc", t2("\u53D6\u6D88\u5F53\u524D\u641C\u7D22", "Cancel search")]
+          ["Esc", t2("\u8FD4\u56DE\u4E0A\u4E00\u5C42\u6216\u53D6\u6D88\u641C\u7D22", "Back to results or cancel search")]
         ]) {
           if (!label) continue;
           const line = more.createDiv({ cls: "ns-short" });
@@ -7187,22 +9456,7 @@ var require_settings = __commonJS({
           ]
         }[current];
         new Setting(el).setName(name).setDesc(desc).addToggle(
-          (b) => b.setValue(enabled2(p.settings, key)).onChange(async (v) => {
-            const next = toggleModule(p.settings, key, v), first = v && !next.progress.offered?.[key];
-            if (first)
-              next.progress = {
-                ...next.progress,
-                offered: { ...next.progress.offered, [key]: true }
-              };
-            try {
-              await p.replaceConfig(next);
-              this.display();
-              if (first) p.openPractice("advanced", lesson);
-            } catch (e) {
-              new Notice2(e.message);
-              this.display();
-            }
-          })
+          (b) => b.setValue(enabled2(p.settings, key)).onChange((v) => this.setFeature(key, v))
         );
         if (!enabled2(p.settings, key)) {
           button(
@@ -7232,6 +9486,13 @@ var require_settings = __commonJS({
             );
             return require_profile_ui().usageSettings(this, el);
           }
+          button(
+            el,
+            t2("\u7EC3\u4E60\u81EA\u5B9A\u4E49\u6392\u5E8F", "Practice ranking"),
+            () => p.openPractice("advanced", "rank"),
+            "play",
+            "ns-link"
+          );
           return profileSettings(this, el);
         }
         if (current === "multi") {
@@ -7389,8 +9650,8 @@ var require_lessons = __commonJS({
         {
           title: t2("\u63D2\u5165\u4E00\u4E2A\u77E9\u9635", "Insert a matrix"),
           detail: t2(
-            "\u5199\u63A8\u5BFC\u65F6\uFF0C\u53EA\u8BB0\u5F97\u77E9\u9635\u957F\u4EC0\u4E48\u6837\uFF1F\u8F93\u5165\u4E0B\u9762\u7684\u641C\u7D22\u8BCD\uFF0C\u770B\u4E00\u773C\u516C\u5F0F\u9884\u89C8\uFF0C\u518D\u6309\u56DE\u8F66\u3002",
-            "Writing a proof? Type the query below, check the formula preview, then press Enter."
+            "\u8F93\u5165\u4E0B\u9762\u7684\u641C\u7D22\u8BCD\uFF0C\u6309\u56DE\u8F66\u63D2\u5165\u77E9\u9635\uFF0C\u5149\u6807\u4F1A\u505C\u5728\u5F85\u586B\u5199\u7684\u4F4D\u7F6E\u3002",
+            "Type the query and press Enter. The cursor will land inside the inserted matrix."
           ),
           query: "//matrix",
           check: ({ row }) => row.type === "entry" && row.body === matrix,
@@ -7514,6 +9775,21 @@ var require_lessons = __commonJS({
             "Return to the integral after the denominator."
           ),
           "braces"
+        ],
+        [
+          "reader",
+          t2("\u5C55\u5F00\u5E76\u5207\u6362\u89C6\u56FE", "Switch preview views"),
+          t2(
+            "\u7528 Tab \u67E5\u770B\u6E90\u7801\uFF0C\u518D\u63D2\u5165\u516C\u5F0F\u3002",
+            "Use Tab to see the source, then insert."
+          ),
+          "eye"
+        ],
+        [
+          "zoom",
+          t2("\u624B\u52A8\u7F29\u653E", "Manual zoom"),
+          t2("\u653E\u5927\u793A\u4F8B\uFF0C\u63D2\u5165\u539F\u6587\u3002", "Enlarge the example and insert its source."),
+          "zoom-in"
         ]
       ];
     }
@@ -7528,6 +9804,30 @@ var require_lessons = __commonJS({
         win,
         ...extra
       });
+      if (id === "reader" || id === "zoom") {
+        const zoom = id === "zoom";
+        return [
+          task(
+            zoom ? t2("\u653E\u5927\u9884\u89C8", "Enlarge the preview") : t2("\u9884\u89C8\u516C\u5F0F\u6E90\u7801", "View formula source"),
+            zoom ? t2(
+              "\u586B\u5165\u793A\u4F8B\uFF0C\u70B9 \u22EF \u2192 \u5C55\u5F00\uFF0C\u70B9 \uFF0B \u653E\u5927\uFF0C\u518D\u70B9\u63D2\u5165\u3002",
+              "Fill the example, choose \u22EF \u2192 Expand, press +, then Insert."
+            ) : t2(
+              "\u586B\u5165\u793A\u4F8B\uFF0C\u6309 \u2192 \u8FDB\u5165\u64CD\u4F5C\uFF0C\u5DE6\u53F3\u9009\u62E9\u300C\u5C55\u5F00\u300D\uFF0C\u6309 Enter \u5C55\u5F00\uFF0C\u518D\u6309 Tab \u67E5\u770B\u6E90\u7801\uFF0C\u518D\u6309 Enter \u63D2\u5165\u3002\u4E5F\u53EF\u4EE5\u70B9 \u22EF \u548C\u89C6\u56FE\u540D\u79F0\u3002",
+              "Fill the example. Press \u2192 for actions, then use \u2190 \u2192 to choose Expand. Press Enter to expand, Tab for source, Enter to insert. You can also click \u22EF and the view names."
+            ),
+            "//demo",
+            (a) => a.row?.type === "entry" && (zoom ? a.zoomUsed : a.viewMode === "source"),
+            t2(
+              "\u89C6\u56FE\u53EA\u5F71\u54CD\u9605\u8BFB\uFF0C\u63D2\u5165\u7684\u662F\u539F\u6587\u3002",
+              "The view changed, the inserted source stayed the same."
+            ),
+            {
+              keys: zoom ? ["ArrowRight", "Enter"] : ["ArrowRight", "Enter", "Tab"]
+            }
+          )
+        ];
+      }
       const inserted = (body) => (a) => a.row.type === "entry" && a.row.body === body;
       const saved = ({ row }) => row.type === "add" && row.local && row.term === "\\theta" && row.alias === "th";
       if (id === "routes") {
@@ -7593,8 +9893,8 @@ var require_lessons = __commonJS({
             "//@" + folder + t2("02 \u7B2C\u4E8C\u8BB2.md/", "02 Lecture two.md/") + "beta",
             (a) => a.locations?.[0]?.startsWith(folder) && a.row.body === "\\beta",
             t2(
-              "\u65E5\u5E38\u641C\u7D22\u8FD8\u53EF\u4EE5\u70B9\u300C\u67E5\u5168\u90E8\u300D\u6216\u300C\u6307\u5B9A\u6765\u6E90\u300D\u4FDD\u7559\u5173\u952E\u8BCD\u3002",
-              "All sources and Choose source keep your everyday query."
+              "\u70B9\u300C\u67E5\u5168\u90E8\u300D\u6216\u300C\u6307\u5B9A\u6765\u6E90\u300D\u53EF\u5E26\u7740\u5173\u952E\u8BCD\u5207\u6362\u8303\u56F4\u3002\u540C\u4E00\u6761\u7D20\u6750\u4ECD\u5728\u7ED3\u679C\u4E2D\u65F6\uFF0C\u4F1A\u7EE7\u7EED\u9009\u4E2D\u5B83\u3002",
+              "All sources and Choose source keep the query and the selected snippet if it is still in the results."
             ),
             { keys: ["Enter"] }
           )
@@ -7729,8 +10029,8 @@ var require_lessons = __commonJS({
             "@@",
             (a) => a.profile === "symbols" && a.key?.toLowerCase() === a.binding && inserted("\\beta")(a),
             t2(
-              "\u56FA\u5B9A\u952E\u4F4D\u4E0D\u968F\u6392\u5E8F\u53D8\u5316\u3002\u5148\u5728\u300C\u7ED1\u952E\u7BA1\u7406\u300D\u5F00\u542F\u5019\u9009\u7ED1\u952E\uFF0C\u518D\u6309 Ctrl+Shift+B\uFF0C\u8F93\u5165\u5B57\u6BCD\u6216\u6570\u5B57\uFF0C\u56DE\u8F66\u7ED1\u5B9A\u3002\u7528 \u2191 \u2193 \u5207\u6362\u9762\u677F\u3002",
-              "The key stays fixed. Enable binding under Key bindings, then press Ctrl+Shift+B on a suggestion, type a letter or digit and press Enter. Use \u2191 \u2193 to switch panels."
+              "\u56FA\u5B9A\u952E\u4F4D\u4E0D\u968F\u6392\u5E8F\u53D8\u5316\u3002\u5148\u5728\u300C\u7ED1\u952E\u7BA1\u7406\u300D\u5F00\u542F\u5019\u9009\u7ED1\u952E\uFF0C\u518D\u70B9\u5019\u9009\u7684\u300C\u7ED1\u952E\u300D\uFF0C\u8F93\u5165\u5B57\u6BCD\u6216\u6570\u5B57\uFF0C\u56DE\u8F66\u7ED1\u5B9A\u3002\u7528 \u2191 \u2193 \u5207\u6362\u9762\u677F\u3002",
+              "The key stays fixed. Enable binding under Key bindings, then click Bind on a result, type a letter or digit and press Enter. Use \u2191 \u2193 to switch panels."
             ),
             { slots: true }
           )
@@ -7773,8 +10073,8 @@ var require_lessons = __commonJS({
             "1 \u2192 Tab \u2192 2 \u2192 Tab \u2192 x",
             (a) => a.text === "\\int_0^1 \\frac{1}{2}\\,dx" && a.tabs >= 2,
             t2(
-              "\u79EF\u5206\u5DF2\u586B\u597D\u3002Shift + Tab \u8FD8\u80FD\u56DE\u5230\u4E4B\u524D\u7684\u586B\u5199\u4F4D\u7F6E\u3002",
-              "Complete. Shift + Tab moves back through previous fields."
+              "\u79EF\u5206\u5DF2\u586B\u597D\u3002Shift + Tab \u53EF\u8FD4\u56DE\u4E0A\u4E00\u5904\u3002\u5728\u624B\u673A\u7B14\u8BB0\u4E2D\uFF0C\u53EF\u628A\u300C\u4E0B\u4E00\u5904\u5360\u4F4D\u7B26\u6216\u5B8C\u6210\u300D\u548C\u300C\u4E0A\u4E00\u5904\u5360\u4F4D\u7B26\u300D\u52A0\u5230\u7F16\u8F91\u5668\u5DE5\u5177\u680F\u3002",
+              "Shift + Tab goes back. For mobile notes, add Next placeholder or finish and Previous placeholder to the editor toolbar."
             ),
             { keep: true, typing: true, keys: ["1", "Tab", "2", "Tab", "x"] }
           )
@@ -7917,9 +10217,9 @@ var require_onboarding = __commonJS({
       if (m.stage === m.steps.length) {
         delete progress.steps[key];
         if (key === "basic") progress.basicDone = true;
-        else if ((key === "routes" || p.settings.advanced) && !progress.done.includes(key))
+        else if ((["routes", "reader", "zoom"].includes(key) || p.settings.advanced) && !progress.done.includes(key))
           progress.done.push(key);
-      } else if (key === "basic" || key === "routes" || p.settings.advanced)
+      } else if (key === "basic" || ["routes", "reader", "zoom"].includes(key) || p.settings.advanced)
         progress.steps[key] = m.stage;
       p.scheduleSave();
     }
@@ -8037,7 +10337,7 @@ var require_onboarding = __commonJS({
           const keys = { ...current, next: down(), prev: up(), toggle: toggle() };
           if (keyError(keys) || !keys.toggle)
             throw Error(
-              t2(
+              require_conflicts().keyMessage(keys, t2) || t2(
                 "\u8BF7\u586B\u5199\u5207\u6362\u952E\uFF0C\u907F\u514D\u4E0E\u76F4\u9009\u952E\u53CA\u5176\u4ED6\u6309\u952E\u91CD\u590D\u3002",
                 "Set a mode key. Use unique keys including direct keys."
               )
@@ -8061,6 +10361,9 @@ var require_onboarding = __commonJS({
         const search = limited ? fields.createEl("input", {
           attr: {
             type: "search",
+            autocapitalize: "off",
+            autocorrect: "off",
+            spellcheck: "false",
             placeholder: t2("\u641C\u539F\u6587\u3001\u522B\u540D\u6216\u8DEF\u5F84", "Text, alias or path")
           }
         }) : null;
@@ -8248,6 +10551,11 @@ var require_tutorial = __commonJS({
             alias: "th"
           });
         }
+        if (id === "reader" || id === "zoom") {
+          this.settings.allowPreview = true;
+          this.settings.manualZoom = id === "zoom";
+          this.saveEntry({ alias: "demo", term: "\\frac{x^2+1}{1+x}", path: [] });
+        }
         if (id === "nest") {
           this.saveEntry({ alias: "int", term: integral, path: [] });
           this.saveEntry({ alias: "frac", term: fraction, path: [] });
@@ -8351,10 +10659,11 @@ var require_tutorial = __commonJS({
       onKey(e) {
         const modal = this.plugin.modal;
         if (!this.ownsKey(e)) return;
-        const key = this.selectionKey(e);
+        if (e.defaultPrevented || require_keyboard().imeKey(e)) return;
+        const key = e.key;
         const before = this.selected;
         super.onKey(e);
-        if (e.isComposing || !e.defaultPrevented) return;
+        if (!e.defaultPrevented) return;
         if (this.pick && key.toLowerCase() === this.keys?.next?.toLowerCase() && this.selected !== before)
           modal.moved = true;
         if (modal.task?.typing && e.key === "Tab" && !e.shiftKey) modal.tabs++;
@@ -8372,12 +10681,15 @@ var require_tutorial = __commonJS({
           locations: this.locations,
           sort: this.profile?.sort,
           binding: modal.binding,
+          viewMode: this.detail?.mode,
+          zoomUsed: this.detail?.zoomUsed,
           moved: modal.moved
         };
         const row = await super.accept();
         if (row && modal.menu === this) modal.evaluate({ ...action, row });
       }
       runAction(row, action) {
+        if (action === "expand") return super.runAction(row, action);
         if (action !== "promote") return;
         const modal = this.plugin.modal;
         if (!modal.task.promote) return;
@@ -8453,6 +10765,8 @@ var require_tutorial = __commonJS({
             "Progress and applied preferences only"
           )
         });
+        if (this.firstEnable)
+          btn(header, t2("\u8DF3\u8FC7\u6F14\u793A", "Skip demo"), () => this.close());
         return el;
       }
       catalogView() {
@@ -8474,7 +10788,8 @@ var require_tutorial = __commonJS({
           const group = {
             rank: t2("\u81EA\u5B9A\u4E49\u641C\u7D22", "Custom search"),
             local: t2("\u4E34\u65F6\u7D20\u6750", "Local snippets"),
-            routes: t2("\u591A\u7B14\u8BB0\u641C\u7D22", "Multiple notes")
+            routes: t2("\u591A\u7B14\u8BB0\u641C\u7D22", "Multiple notes"),
+            reader: t2("\u5C55\u5F00\u9884\u89C8", "Preview")
           }[id];
           if (group) grid.createDiv({ cls: "ns-topic-group", text: group });
           const b = btn(grid, "", () => this.start(id));
@@ -8908,7 +11223,14 @@ var {
   forget,
   relocate
 } = require_profiles();
-var { Plugin, getAllTags, Notice, editorInfoField } = require("obsidian");
+var {
+  Plugin,
+  Platform,
+  getAllTags,
+  Notice,
+  editorInfoField,
+  requireApiVersion
+} = require("obsidian");
 var { ViewPlugin } = require("@codemirror/view");
 var {
   indexNote,
@@ -8925,9 +11247,27 @@ var rules = require_sources();
 var { enabled } = require_features();
 var { PracticeModal } = require_tutorial();
 var { language, t } = require_language();
+function searchTerms(id) {
+  if (!requireApiVersion?.("1.16.0")) return {};
+  const aliases = {
+    trigger: t(
+      ["\u516C\u5F0F", "\u63D2\u5165\u7D20\u6750", "\u7247\u6BB5"],
+      ["formula", "insert snippet", "LaTeX"]
+    ),
+    browseTrigger: t(["\u6807\u9898", "\u5C42\u7EA7"], ["groups", "sections"]),
+    nsLocation: t(["\u6587\u4EF6\u5939", "\u7B14\u8BB0\u540D"], ["folder", "note name"]),
+    nsVault: t(["\u591A\u7B14\u8BB0"], ["multiple notes"]),
+    nsHere: t(["\u672C\u7BC7", "\u767D\u677F"], ["current note", "canvas"]),
+    capture: t(["\u767D\u677F", "\u4FDD\u5B58\u9009\u533A"], ["canvas", "capture selection"])
+  }[id];
+  return Array.isArray(aliases) ? { aliases } : {};
+}
 module.exports = class NoteSnippets extends Plugin {
   async onload() {
-    this.settings = await config.load(this);
+    let previous;
+    this.settings = await config.load(this, (version) => {
+      previous = version;
+    });
     this.library = this.settings.library;
     this.pendingWrite = Promise.resolve();
     this.index = indexNote("");
@@ -8947,7 +11287,11 @@ module.exports = class NoteSnippets extends Plugin {
     const { vault, metadataCache, workspace } = this.app;
     this.registerEvent(
       workspace.on("active-leaf-change", () => {
-        for (const m of this.menus) if (!m.focused) m.close();
+        for (const m of this.menus)
+          if (!m.focused) {
+            if (m.mobileFields) m.cancelFields();
+            m.close();
+          }
       })
     );
     this.registerEvent(
@@ -9021,8 +11365,15 @@ module.exports = class NoteSnippets extends Plugin {
         void this.persist();
       }
     });
+    let disposed = false;
+    this.register(() => {
+      disposed = true;
+      this.updatePreview?.close();
+    });
     workspace.onLayoutReady(() => {
+      if (disposed) return;
       void this.reloadIndex();
+      if (require_updates().notifyUpgrade(this, previous)) return;
       const state = this.settings.progress;
       if (!state.offered && !state.basicDone && !state.dismissed) {
         state.offered = true;
@@ -9045,8 +11396,37 @@ module.exports = class NoteSnippets extends Plugin {
         this.register(() => msg.hide());
       }
     });
+    require_detail().registerPreviews(this);
+    require_keyboard().registerRowActions(this, t);
     this.commandsAdded = /* @__PURE__ */ new Map();
     this.bindCommands();
+    if (Platform?.isMobile) {
+      for (const [id, name, icon, back] of [
+        [
+          "next-field",
+          t("\u4E0B\u4E00\u5904\u5360\u4F4D\u7B26\u6216\u5B8C\u6210", "Next placeholder or finish"),
+          "arrow-right-to-line",
+          false
+        ],
+        [
+          "previous-field",
+          t("\u4E0A\u4E00\u5904\u5360\u4F4D\u7B26", "Previous placeholder"),
+          "arrow-left-to-line",
+          true
+        ]
+      ]) {
+        this.addCommand({
+          id,
+          name,
+          icon,
+          checkCallback: (checking) => {
+            const menu = this.currentMenu(false);
+            if (!menu?.canStepField(back)) return false;
+            return checking || menu.stepField(back, true);
+          }
+        });
+      }
+    }
     this.addCommand({
       id: "open-snippet-manager",
       name: t("\u6253\u5F00\u7D20\u6750\u7BA1\u7406\u5668", "Open snippet manager"),
@@ -9066,11 +11446,12 @@ module.exports = class NoteSnippets extends Plugin {
     });
     this.addCommand({
       id: "capture-local",
+      ...searchTerms("capture"),
       name: t("\u6536\u5F55\u9009\u533A\u4E3A\u4E34\u65F6\u7D20\u6750", "Save selection as a local snippet"),
       checkCallback: (checking) => {
         if (!enabled(this.settings, "local")) return false;
         const menu = this.currentMenu(true);
-        if (!menu) return false;
+        if (!menu || require_keyboard().composing(menu)) return false;
         const owner = this.editorFile(menu.view);
         if (!owner) return false;
         if (!checking) {
@@ -9119,10 +11500,14 @@ module.exports = class NoteSnippets extends Plugin {
       this.addCommand({
         id,
         name: t(zh, en),
+        ...searchTerms(key),
         checkCallback: (checking) => {
           if (!this.commandsAdded.has(id)) return false;
-          if (checking) return true;
           const menu = this.currentMenu(false);
+          const { context, composing, formFocused } = require_keyboard();
+          if (menu && (composing(menu) || formFocused(menu) || !["editor", "results"].includes(context(menu))))
+            return false;
+          if (checking) return true;
           if (menu) menu.activate(key);
           else
             new Notice(
@@ -9291,13 +11676,14 @@ module.exports = class NoteSnippets extends Plugin {
     });
     await this.changeLocal(row.source, e, null);
   }
-  openPractice(track = "basic", topic) {
+  openPractice(track = "basic", topic, firstEnable = false) {
     this.practice?.close();
     this.practice = new PracticeModal(this.app);
     this.practice.hostPlugin = this;
     this.practice.liveTrigger = this.settings.characterTriggers ? this.settings.trigger : "";
     this.practice.startTrack = track;
     this.practice.startTopic = topic;
+    this.practice.firstEnable = firstEnable;
     this.practice.afterClose = () => {
       this.practice = null;
       if (this.settingsTab?.containerEl?.isConnected)

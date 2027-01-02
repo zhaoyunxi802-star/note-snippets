@@ -1,3 +1,4 @@
+const { imeKey, trackIME } = require("./keyboard");
 const { t } = require("./language");
 const { searchKey } = require("./format");
 
@@ -76,16 +77,16 @@ function sourceBar(menu) {
   }
 }
 function choose(menu, path) {
+  const key = menu.resultKey;
   menu.sourceInput = null;
   menu.sourcePath = path;
   menu.view.focus();
-  menu.selected = 0;
   menu.resetDelete();
   if (menu.lastIndex !== menu.plugin.index || menu.query() !== menu.lastQuery) {
-    menu.refresh();
+    menu.refresh(menu.query() === menu.lastQuery ? key : undefined);
     return;
   }
-  menu.filterRows();
+  menu.filterRows(key);
   menu.draw();
   menu.position();
 }
@@ -101,6 +102,8 @@ function showSources(menu, only) {
     (file) =>
       describe(file, menu.plugin.modal ? null : menu.plugin.app?.metadataCache),
   );
+  const previous = menu.deleteAction?.action,
+    scroll = menu.popup.scrollTop;
   menu.releasePickFocus();
   menu.releasePreviews();
   menu.resetDelete();
@@ -111,18 +114,30 @@ function showSources(menu, only) {
   const header = add(panel, "div", "ns-bar");
   const input = (menu.sourceInput = add(header, "input", "ns-source-query"));
   input.type = "search";
-  input.placeholder = t("搜索笔记名、路径或别名", "Note name, path or alias");
+  input.setAttribute("autocapitalize", "off");
+  input.setAttribute("autocorrect", "off");
+  input.setAttribute("spellcheck", "false");
+  input.placeholder = only
+    ? t("选择要编辑的原文出处", "Choose the original to edit")
+    : t("搜索笔记名、路径或别名", "Note name, path or alias");
   input.setAttribute("aria-label", input.placeholder);
   const back = () => {
     menu.sourceInput = null;
     menu.view.focus();
     menu.draw();
     menu.refresh();
+    if (menu.popup) menu.popup.scrollTop = scroll;
+    if (previous === "origin")
+      menu.selectAction(
+        menu.rows[menu.selected],
+        menu.items?.querySelector('.is-selected [data-action="origin"]'),
+      );
   };
   button(header, t("返回", "Back"), back).title = "Esc · Alt+↑";
   const nav = add(panel, "div", "ns-source-nav");
-  button(nav, t("全部来源", "All sources"), () => choose(menu, null)).title =
-    "Ctrl/⌘+Enter";
+  if (!only)
+    button(nav, t("全部来源", "All sources"), () => choose(menu, null)).title =
+      "Ctrl/⌘+Enter";
   const status = add(nav, "small", "");
   const size = 24;
   let shown = notes,
@@ -184,15 +199,16 @@ function showSources(menu, only) {
     index = 0;
     render();
   };
+  trackIME(input);
   input.onkeydown = (e) => {
     e.stopPropagation();
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.defaultPrevented || imeKey(e)) return;
     if (e.key === "ArrowUp" && e.altKey) {
       e.preventDefault();
       back();
       return;
     }
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (!only && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       choose(menu, null);
       return;

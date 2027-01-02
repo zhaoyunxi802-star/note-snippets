@@ -9,6 +9,32 @@ function toggleModule(s, key, on) {
   );
   return { ...s, modules, advanced: names.some((k) => modules[k]) };
 }
+// Keep the basic welcome flag separate from per-feature walkthroughs.
+// Older previews used progress.offered as both a boolean and an object.
+const guides = {
+  custom: "rank",
+  local: "local",
+  multi: "routes",
+  showBind: "slots",
+  allowPreview: "reader",
+  manualZoom: "zoom",
+};
+function guideFor(next, key, on) {
+  const lesson = guides[key],
+    p = next.progress;
+  if (
+    !lesson ||
+    p.guides?.[key] ||
+    p.offered?.[key] ||
+    p.done.includes(lesson) ||
+    p.steps[lesson] != null
+  )
+    return;
+  next.progress = { ...p, guides: { ...p.guides, [key]: true } };
+  // An upgraded installation may already have this feature enabled. The
+  // first manual switch-off records it without changing imported settings.
+  return on ? lesson : undefined;
+}
 function derived(base) {
   return {
     browseTrigger: base ? base + Array.from(base).at(-1) : "",
@@ -41,6 +67,8 @@ function migrateRoutes(s, saved) {
     !!saved.sourceTag.trim();
   s.quickOnly = saved.quickOnly ?? !legacyTagged;
   s.showBind = saved.showBind === true;
+  s.allowPreview = saved.allowPreview === true;
+  s.manualZoom = saved.manualZoom === true;
   s.modules = Object.fromEntries(
     names.map((k) => [k, saved.modules?.[k] ?? s.advanced]),
   );
@@ -51,7 +79,12 @@ function migrateRoutes(s, saved) {
   s.advanced = s.advanced && names.some((k) => s.modules[k]);
   s.showHints = saved.showHints ?? true;
   s.vaultTrigger = saved.vaultTrigger ?? "";
+  // Only old previews supplied a stock all-source trigger. In later builds
+  // the same text can be a manual edit, with no onboarding choice recorded.
+  const legacyDefault =
+    !saved.lastVersion || /^1\.3\.0-(?:alpha|beta)\./.test(saved.lastVersion);
   if (
+    legacyDefault &&
     (s.vaultTrigger === "//?" ||
       (s.trigger && s.vaultTrigger === s.trigger + "?")) &&
     saved.progress?.choices?.vaultTrigger !== "applied"
@@ -92,6 +125,7 @@ module.exports = {
   enabled,
   names,
   toggleModule,
+  guideFor,
   derived,
   changeBase,
   migrateRoutes,

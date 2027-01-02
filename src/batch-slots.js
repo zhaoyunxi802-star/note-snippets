@@ -9,15 +9,22 @@ function render(tab, el) {
     .setName(t("在候选中提供绑键", "Offer key binding in suggestions"))
     .setDesc(
       t(
-        "Ctrl/⌘ + Shift + B 打开绑键。关闭后隐藏入口并停用这个快捷键，已绑键仍可用。",
-        "Ctrl/⌘ + Shift + B binds a key. Turning this off hides the action and disables its shortcut. Existing bindings still work.",
+        "在「按键与编辑」可设置绑键快捷键。关闭后隐藏入口并停用这个快捷键，已绑键仍可用。",
+        "Assign a shortcut in Keys and editing. Turning this off hides the action and disables its shortcut. Existing bindings still work.",
       ),
     )
     .addToggle((b) =>
       b
         .setValue(p.settings.showBind === true)
-        .onChange((v) => tab.save("showBind", v)),
+        .onChange((v) => tab.setFeature("showBind", v)),
     );
+  button(
+    el,
+    t("练习绑键", "Practice binding"),
+    () => p.openPractice("advanced", "slots"),
+    "play",
+    "ns-link",
+  );
   const rows = inventory(p.index, p.settings);
   if (!rows.length) {
     el.createDiv({

@@ -26,7 +26,14 @@ function select(el, options, value, label) {
 }
 function search(el, title) {
   const input = el.createEl("input", {
-    attr: { type: "search", "aria-label": title, placeholder: title },
+    attr: {
+      type: "search",
+      "aria-label": title,
+      placeholder: title,
+      autocapitalize: "off",
+      autocorrect: "off",
+      spellcheck: "false",
+    },
   });
   return input;
 }
@@ -507,44 +514,82 @@ function drawTags(tab, el) {
     );
     for (const r of failed) help(log, r.path + " · " + r.error);
   }
-  function plan(rem) {
-    const rows = [];
-    let inline = 0,
-      invalid = 0;
-    for (const file of selected) {
-      const cache = p.app.metadataCache.getFileCache(file);
-      if (!cache) {
-        invalid++;
-        continue;
+  async function plan(rem) {
+    const chosen = [...selected],
+      cache = p.app.metadataCache;
+    // New files can appear in the vault before their first metadata event.
+    if (chosen.some((f) => !cache.getFileCache(f))) {
+      log.setText(t("正在等待笔记索引…", "Waiting for note metadata…"));
+      add.disabled = remove.disabled = true;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (!el.isConnected) return;
+      state();
+      if (
+        chosen.length !== selected.size ||
+        chosen.some((f) => !selected.has(f)) ||
+        p.tagBusy
+      ) {
+        log.setText(t("选择已变化，请重试。", "Selection changed. Try again."));
+        return;
       }
-      const body = (cache.tags || []).some(
+      render(false);
+    }
+    const rows = [],
+      skips = new Map();
+    let inline = 0;
+    for (const file of chosen) {
+      const item = cache.getFileCache(file);
+      const body = item?.tags?.some(
         (v) => v.tag.toLowerCase() === tag.toLowerCase(),
       );
-      const plan = planTag(cache.frontmatter?.tags, tag, rem, body);
+      const change = item
+        ? planTag(item.frontmatter?.tags, tag, rem, body)
+        : { skip: "unindexed" };
       if (rem && body) inline++;
-      if (plan.skip === "format") invalid++;
-      if (!plan.skip) rows.push({ ...plan, path: file.path, file });
+      if (change.skip) {
+        if (!skips.has(change.skip)) skips.set(change.skip, []);
+        skips.get(change.skip).push(file.path);
+      } else rows.push({ ...change, path: file.path, file });
     }
     const summary =
       t("修改 ", "Change ") +
       rows.length +
       t(" 篇，跳过 ", " · skip ") +
-      (selected.size - rows.length) +
-      t(" 篇。保留正文标签 ", " · inline kept ") +
-      inline +
-      t("，未索引或格式异常 ", " · unavailable ") +
-      invalid;
-    if (!rows.length) {
-      log.setText(summary);
-      return;
-    }
+      (chosen.length - rows.length) +
+      (inline ? t("，保留正文标签 ", " · inline kept ") + inline : "");
+    const labels = {
+      unindexed: t("索引尚未就绪，稍后重试", "Index not ready. Retry shortly"),
+      format: t(
+        "tags 格式异常，请改为文本或纯文本列表",
+        "Invalid tags. Use text or a list of strings",
+      ),
+      exists: t("属性或正文已有标签", "Already tagged in properties or body"),
+      inline: t("仅正文有标签，保留原文", "Inline only, left intact"),
+      missing: t("属性中没有该标签", "Tag not found in properties"),
+    };
+    const explain = () => {
+      for (const [reason, paths] of skips) {
+        const details = log.createEl("details", { cls: "ns-tag-reason" });
+        details.createEl("summary", {
+          text: labels[reason] + " · " + paths.length,
+        });
+        details.open = reason === "unindexed" || reason === "format";
+        previewList(details, paths, true);
+      }
+    };
+    log.setText(summary);
+    explain();
+    if (!rows.length) return;
     review(
       p,
       (rem ? t("移除 ", "Remove ") : t("添加 ", "Add ")) + tag,
       summary,
       rows.map((r) => r.path),
       t("确认修改", "Apply"),
-      () => run(rows, false),
+      async () => {
+        await run(rows, false);
+        explain();
+      },
       rem,
     );
   }
@@ -758,9 +803,11 @@ function configPanel(tab, el) {
         ? t("导出完整备份", "Export full backup")
         : t("仅导出设置", "Export preferences"),
       () => {
-        const a = d.ownerDocument.createElement("a");
-        const url = URL.createObjectURL(
-          new Blob([config.encode(p.settings, full)], {
+        const doc = d.doc ?? d.ownerDocument;
+        const win = d.win ?? doc.defaultView;
+        const a = doc.createElement("a");
+        const url = win.URL.createObjectURL(
+          new win.Blob([config.encode(p.settings, full)], {
             type: "application/json",
           }),
         );
@@ -774,7 +821,7 @@ function configPanel(tab, el) {
         d.append(a);
         a.click();
         a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        win.setTimeout(() => win.URL.revokeObjectURL(url), 30000);
       },
       "download",
     );

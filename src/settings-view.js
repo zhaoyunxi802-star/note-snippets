@@ -1,3 +1,4 @@
+const { imeKey, trackIME } = require("./keyboard");
 const { starts } = require("./triggers");
 const { setIcon, renderMath, finishRenderMath } = require("obsidian");
 const { t } = require("./language");
@@ -119,6 +120,8 @@ function readOnlyDemo(tab, el, sample) {
       "aria-label": t("试搜素材", "Search snippets"),
       placeholder: t("输入别名或原文", "Alias or text"),
       spellcheck: "false",
+      autocapitalize: "off",
+      autocorrect: "off",
       autocomplete: "off",
     },
   });
@@ -278,14 +281,9 @@ function readOnlyDemo(tab, el, sample) {
   input.addEventListener("focus", () => {
     if (input.value === examples[cycle % examples.length]) input.select();
   });
+  trackIME(input);
   input.onkeydown = (e) => {
-    if (
-      e.isComposing ||
-      e.keyCode === 229 ||
-      e.ctrlKey ||
-      e.metaKey ||
-      e.altKey
-    )
+    if (e.defaultPrevented || imeKey(e) || e.ctrlKey || e.metaKey || e.altKey)
       return;
     if (
       (e.key === "Enter" && s.confirmKey !== "space") ||
@@ -393,7 +391,14 @@ function shell(tab, el) {
   const top = root.createDiv({ cls: "ns-top" });
   top.createSpan({ cls: "ns-mark", text: "//" });
   top.createEl("strong", { text: p.manifest.name || "Note Snippets" });
-  top.createSpan({ cls: "ns-version", text: p.manifest.version });
+  const updates = button(
+    top,
+    t("更新预览", "What’s new"),
+    () => require("./updates").showUpdates(p),
+    null,
+    "ns-changes-button",
+  );
+  updates.createSpan({ cls: "ns-version", text: p.manifest.version });
   button(
     top,
     t("入门练习", "Guided practice"),

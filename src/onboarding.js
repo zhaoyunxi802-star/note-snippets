@@ -146,11 +146,15 @@ function checkpoint(m) {
     delete progress.steps[key];
     if (key === "basic") progress.basicDone = true;
     else if (
-      (key === "routes" || p.settings.advanced) &&
+      (["routes", "reader", "zoom"].includes(key) || p.settings.advanced) &&
       !progress.done.includes(key)
     )
       progress.done.push(key);
-  } else if (key === "basic" || key === "routes" || p.settings.advanced)
+  } else if (
+    key === "basic" ||
+    ["routes", "reader", "zoom"].includes(key) ||
+    p.settings.advanced
+  )
     progress.steps[key] = m.stage;
   p.scheduleSave();
 }
@@ -290,10 +294,11 @@ function offer(m) {
       const keys = { ...current, next: down(), prev: up(), toggle: toggle() };
       if (keyError(keys) || !keys.toggle)
         throw Error(
-          t(
-            "请填写切换键，避免与直选键及其他按键重复。",
-            "Set a mode key. Use unique keys including direct keys.",
-          ),
+          require("./conflicts").keyMessage(keys, t) ||
+            t(
+              "请填写切换键，避免与直选键及其他按键重复。",
+              "Set a mode key. Use unique keys including direct keys.",
+            ),
         );
       if (next.primary?.keys) next.primary = { ...next.primary, keys };
       else next.keys = keys;
@@ -315,6 +320,9 @@ function offer(m) {
       ? fields.createEl("input", {
           attr: {
             type: "search",
+            autocapitalize: "off",
+            autocorrect: "off",
+            spellcheck: "false",
             placeholder: t("搜原文、别名或路径", "Text, alias or path"),
           },
         })
