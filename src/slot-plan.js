@@ -79,11 +79,12 @@ function applyBatch(s, changes) {
     }
     if (keyError(p.keys) || p.slots[i])
       throw Error(
-        t("按键冲突或面板已满", "Key conflict or full panel") +
-          " · " +
-          p.name +
-          " · " +
-          k,
+        require("./conflicts").keyMessage(p.keys, t) ||
+          t("按键冲突或面板已满", "Key conflict or full panel") +
+            " · " +
+            p.name +
+            " · " +
+            k,
       );
     p.slots[i] = r.key;
   }

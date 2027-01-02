@@ -153,6 +153,33 @@ test("longest matching trigger, inherited bindings and collision detection", () 
   assert(!keyError(keys));
   assert.equal(keyError({ ...keys, direct: "A" }), "duplicate");
 });
+test("A trailing caret stop remains available to Tab but is not a fillable field", () => {
+  const tr = new Trail();
+  for (const [body, n, exit] of [
+    ["\\frac{$0}{$1}", 2, true],
+    ["\\int_{$0}^{$1} $2\\,d$3", 4, false],
+    ["\\begin{pmatrix}$0\\end{pmatrix}", 1, true],
+  ]) {
+    const { text, stops } = expand(body);
+    tr.enter(0, text.length, stops);
+    assert.equal(tr.fieldCount, n);
+    assert.equal(tr.positions.length, n + Number(exit));
+    assert.equal(tr.positions.at(-1), text.length);
+    tr.clear();
+    assert.equal(tr.fieldCount, 0);
+  }
+});
+test("Mobile completion includes the filled final variable without changing Tab semantics", () => {
+  const t = new Trail();
+  t.enter(5, 8, [{ pos: 2 }, { pos: 8 }]);
+  assert.equal(t.move(false, true), 13);
+  t.map({ mapPos: (p, assoc) => (p === 13 && assoc > 0 ? 17 : p) });
+  assert.equal(t.move(true, true), 7);
+  assert.equal(t.move(false, true), 13);
+  assert.equal(t.move(false, true), 17);
+  assert(!t.active);
+  assert.equal(t.move(false, true), null);
+});
 test("nested tab fields resume the parent and allow reverse traversal", () => {
   const tr = new Trail();
   const outer = expand("\\int_{$0}^{$1} $2\\,d$3");
@@ -165,6 +192,7 @@ test("nested tab fields resume the parent and allow reverse traversal", () => {
       x > current || (x === current && side > 0) ? x + child.text.length : x,
   });
   tr.enter(current, child.text.length, child.stops);
+  assert.equal(tr.fieldCount, 5);
   assert.equal(tr.move(false), current + child.stops[1].pos);
   assert.equal(tr.move(false), outer.stops[3].pos + child.text.length);
   assert.equal(tr.move(true), current + child.stops[1].pos);

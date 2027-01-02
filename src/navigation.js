@@ -25,26 +25,40 @@ class SearchNavigation {
     this.withinIndex = null;
     this.lastQuery = null;
   }
-  setSearchText(text) {
+  contentTerm() {
+    // A folder or file name is not a content query.
+    if (this.locating) return this.filterTerm || "";
+    return (this.query() || "").slice(
+      (this.scope?.prefix ?? this.inputRoot).length,
+    );
+  }
+  get resultKey() {
+    return this.locating
+      ? this.filterKey
+      : this.rows?.[this.selected]?.entry?.key;
+  }
+  setSearchText(text, keepKey) {
     if (this.query() !== text) this.replace(this.from, this.head, text);
-    this.refresh();
+    this.refresh(keepKey);
   }
   allNotes() {
     if (!this.profileFor("nsVault")) return;
     this.rememberLevel();
-    const term = this.query().slice(this.inputRoot.length);
+    const term = this.contentTerm(),
+      key = this.resultKey;
     this.setRoute("nsVault");
     this.locations = null;
     this.folder = "";
     this.pathText = "";
-    this.setSearchText(this.prefix + term);
+    this.setSearchText(this.prefix + term, key);
   }
   chooseSource() {
     const route = this.profileFor("nsLocation");
     if (!route || this.locating) return;
-    const term = (this.query() || "").slice(this.inputRoot.length);
+    const term = this.contentTerm();
     this.rememberLevel();
     this.filterTerm = term;
+    this.filterKey = this.resultKey;
     this.termSources = new Set(this.notes?.keys());
     this.pendingLocations = new Set();
     this.prefix =
@@ -122,6 +136,8 @@ class SearchNavigation {
       raw: this.query(),
       pathText: this.pathText,
       filterTerm: this.filterTerm,
+      filterKey: this.filterKey,
+      entryKey: row?.entry?.key,
       termSources: this.termSources,
       profile: this.profile,
       pending: this.pendingLocations,
@@ -152,9 +168,10 @@ class SearchNavigation {
     this.resetDelete();
     const level = this.levels.at(-1);
     if (this.sourcePath && level?.sourcePath !== this.sourcePath) {
+      const key = this.resultKey;
       this.sourcePath = null;
       this.lastQuery = null;
-      this.refresh();
+      this.refresh(key);
       return true;
     }
     if (!level) {
@@ -168,6 +185,7 @@ class SearchNavigation {
     this.profile = level.profile;
     this.pathText = level.pathText;
     this.filterTerm = level.filterTerm;
+    this.filterKey = level.filterKey;
     this.termSources = level.termSources;
     this.pendingLocations = level.pending;
     this.scope = level.scope;
@@ -181,8 +199,12 @@ class SearchNavigation {
     this.lastQuery = null;
     if (this.query() !== level.raw)
       this.replace(this.from, this.head, level.raw);
-    this.refresh();
+    this.refresh(level.entryKey);
     if (this.popup) this.popup.scrollTop = level.scrollTop;
+    if (level.entryKey) {
+      if (this.rows.length) this.select(this.selected);
+      return true;
+    }
     if (this.rows.length) {
       const at = this.rows.findIndex((r) =>
         level.location
@@ -249,6 +271,7 @@ class SearchNavigation {
   resetLocations() {
     this.pathText = "";
     this.filterTerm = "";
+    this.filterKey = undefined;
     this.termSources = null;
     this.levels = [];
     this.folder = "";
@@ -280,7 +303,10 @@ class SearchNavigation {
     this.setRoute("nsLocation");
     this.pathText = "";
     this.folder = "";
-    this.setSearchText(this.inputRoot + (this.filterTerm || ""));
+    this.setSearchText(
+      this.inputRoot + (this.filterTerm || ""),
+      this.filterKey,
+    );
   }
   crumbs(bar) {
     const path = this.folder || this.locations?.[0];
@@ -372,8 +398,8 @@ class SearchNavigation {
               "Selected " + n + " · Ctrl+↵ Search",
             )
           : t(
-              "↵ 打开 · Ctrl/⌘+↵ 搜整目录 · Shift+↵ 多选",
-              "↵ Open · Ctrl/⌘+↵ Search folder · Shift+↵ Mark",
+              "Shift+↵ 多选",
+              "Shift+↵ Mark",
             ),
       );
       if (n)

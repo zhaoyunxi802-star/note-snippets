@@ -1,3 +1,4 @@
+const { imeKey, trackIME } = require("./keyboard");
 const {
   Modal,
   Notice,
@@ -193,8 +194,15 @@ class EditSnippetModal extends SourceModal {
       capture ? t("收录", "Save selection") : t("保存", "Save"),
       save,
     );
+    trackIME(this.contentEl);
     this.contentEl.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.shiftKey)
+      if (
+        e.key !== "Enter" ||
+        e.defaultPrevented ||
+        imeKey(e) ||
+        e.repeat ||
+        e.shiftKey
+      )
         return;
       if (
         e.ctrlKey ||

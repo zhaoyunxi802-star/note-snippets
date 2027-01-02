@@ -10,8 +10,8 @@ function lessons(t) {
     {
       title: t("插入一个矩阵", "Insert a matrix"),
       detail: t(
-        "写推导时，只记得矩阵长什么样？输入下面的搜索词，看一眼公式预览，再按回车。",
-        "Writing a proof? Type the query below, check the formula preview, then press Enter.",
+        "输入下面的搜索词，按回车插入矩阵，光标会停在待填写的位置。",
+        "Type the query and press Enter. The cursor will land inside the inserted matrix.",
       ),
       query: "//matrix",
       check: ({ row }) => row.type === "entry" && row.body === matrix,
@@ -155,6 +155,21 @@ function topics(t) {
       ),
       "braces",
     ],
+    [
+      "reader",
+      t("展开并切换视图", "Switch preview views"),
+      t(
+        "用 Tab 查看源码，再插入公式。",
+        "Use Tab to see the source, then insert.",
+      ),
+      "eye",
+    ],
+    [
+      "zoom",
+      t("手动缩放", "Manual zoom"),
+      t("放大示例，插入原文。", "Enlarge the example and insert its source."),
+      "zoom-in",
+    ],
   ];
 }
 const integral = "\\int_0^1 $0\\,d$1",
@@ -168,6 +183,36 @@ function challenges(t, id) {
     win,
     ...extra,
   });
+  if (id === "reader" || id === "zoom") {
+    const zoom = id === "zoom";
+    return [
+      task(
+        zoom
+          ? t("放大预览", "Enlarge the preview")
+          : t("预览公式源码", "View formula source"),
+        zoom
+          ? t(
+              "填入示例，点 ⋯ → 展开，点 ＋ 放大，再点插入。",
+              "Fill the example, choose ⋯ → Expand, press +, then Insert.",
+            )
+          : t(
+              "填入示例，按 → 进入操作，左右选择「展开」，按 Enter 展开，再按 Tab 查看源码，再按 Enter 插入。也可以点 ⋯ 和视图名称。",
+              "Fill the example. Press → for actions, then use ← → to choose Expand. Press Enter to expand, Tab for source, Enter to insert. You can also click ⋯ and the view names.",
+            ),
+        "//demo",
+        (a) =>
+          a.row?.type === "entry" &&
+          (zoom ? a.zoomUsed : a.viewMode === "source"),
+        t(
+          "视图只影响阅读，插入的是原文。",
+          "The view changed, the inserted source stayed the same.",
+        ),
+        {
+          keys: zoom ? ["ArrowRight", "Enter"] : ["ArrowRight", "Enter", "Tab"],
+        },
+      ),
+    ];
+  }
   const inserted = (body) => (a) =>
     a.row.type === "entry" && a.row.body === body;
   const saved = ({ row }) =>
@@ -239,8 +284,8 @@ function challenges(t, id) {
         "//@" + folder + t("02 第二讲.md/", "02 Lecture two.md/") + "beta",
         (a) => a.locations?.[0]?.startsWith(folder) && a.row.body === "\\beta",
         t(
-          "日常搜索还可以点「查全部」或「指定来源」保留关键词。",
-          "All sources and Choose source keep your everyday query.",
+          "点「查全部」或「指定来源」可带着关键词切换范围。同一条素材仍在结果中时，会继续选中它。",
+          "All sources and Choose source keep the query and the selected snippet if it is still in the results.",
         ),
         { keys: ["Enter"] },
       ),
@@ -398,8 +443,8 @@ function challenges(t, id) {
           a.key?.toLowerCase() === a.binding &&
           inserted("\\beta")(a),
         t(
-          "固定键位不随排序变化。先在「绑键管理」开启候选绑键，再按 Ctrl+Shift+B，输入字母或数字，回车绑定。用 ↑ ↓ 切换面板。",
-          "The key stays fixed. Enable binding under Key bindings, then press Ctrl+Shift+B on a suggestion, type a letter or digit and press Enter. Use ↑ ↓ to switch panels.",
+          "固定键位不随排序变化。先在「绑键管理」开启候选绑键，再点候选的「绑键」，输入字母或数字，回车绑定。用 ↑ ↓ 切换面板。",
+          "The key stays fixed. Enable binding under Key bindings, then click Bind on a result, type a letter or digit and press Enter. Use ↑ ↓ to switch panels.",
         ),
         { slots: true },
       ),
@@ -442,8 +487,8 @@ function challenges(t, id) {
         "1 → Tab → 2 → Tab → x",
         (a) => a.text === "\\int_0^1 \\frac{1}{2}\\,dx" && a.tabs >= 2,
         t(
-          "积分已填好。Shift + Tab 还能回到之前的填写位置。",
-          "Complete. Shift + Tab moves back through previous fields.",
+          "积分已填好。Shift + Tab 可返回上一处。在手机笔记中，可把「下一处占位符或完成」和「上一处占位符」加到编辑器工具栏。",
+          "Shift + Tab goes back. For mobile notes, add Next placeholder or finish and Previous placeholder to the editor toolbar.",
         ),
         { keep: true, typing: true, keys: ["1", "Tab", "2", "Tab", "x"] },
       ),

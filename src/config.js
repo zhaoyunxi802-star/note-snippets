@@ -1,5 +1,5 @@
 const { library, keysFor, keyError } = require("./profiles");
-const { collision, starts } = require("./triggers");
+const { triggerPairs } = require("./conflicts");
 const { derived, migrateRoutes, names } = require("./features");
 const SCHEMA = 2;
 const defaults = {
@@ -58,37 +58,19 @@ function validTriggers(s, other) {
     list.some((v) => typeof v !== "string" || /\s/.test(v))
   )
     throw Error("触发符不能包含空白 / No whitespace in triggers");
-  const pair =
-    collision(list, s.dualTriggers) ||
-    collision([s.pagePrev, s.pageNext], s.dualTriggers);
-  if (pair) throw Error("触发符冲突 / Trigger conflict · " + pair.join(" = "));
+  const pair = triggerPairs(s, other)[0];
+  if (pair) {
+    const desc = pair
+      .map((r) => r.name.join(" / ") + "「" + r.value + "」")
+      .join(" ↔ ");
+    throw Error(
+      (pair[1].external
+        ? "与另一版本冲突 / Trigger overlaps another active version · "
+        : "触发符冲突 / Trigger conflict · ") + desc,
+    );
+  }
   if (!s.aliasSeparator || /[\s\\/]/.test(s.aliasSeparator))
     throw Error("别名分隔符无效 / Invalid separator");
-  if (other?.characterTriggers !== false && other && s.characterTriggers) {
-    const used = [
-      other.trigger,
-      other.browseTrigger,
-      other.localTrigger,
-      other.vaultTrigger,
-      other.locationTrigger,
-      other.hereTrigger,
-      ...(other.profiles || [])
-        .filter((p) => p.enabled !== false)
-        .map((p) => p.trigger),
-    ].filter(Boolean);
-    if (
-      list.some((k) =>
-        used.some(
-          (u) =>
-            starts(k, u, s.dualTriggers || other.dualTriggers) ||
-            starts(u, k, s.dualTriggers || other.dualTriggers),
-        ),
-      )
-    )
-      throw Error(
-        "与同时启用的另一版本触发符冲突 / Trigger overlaps another active version",
-      );
-  }
 }
 function migrate(saved, version) {
   assert(plain(saved));
@@ -162,6 +144,8 @@ function validate(s) {
     "track",
     "quickOnly",
     "showBind",
+    "allowPreview",
+    "manualZoom",
     "showHints",
   ])
     assert(s[k] === undefined || typeof s[k] === "boolean");
@@ -218,6 +202,22 @@ function validate(s) {
     assert(!p.mode || ["pick", "search"].includes(p.mode));
     assert(!p.group || typeof p.group === "string");
     assert(!p.file || validPath(p.file));
+    if (p.extraScopes !== undefined) {
+      assert(["file", "group"].includes(p.source) && validPath(p.file));
+      assert(Array.isArray(p.extraScopes));
+      const seen = new Set();
+      for (const item of [p, ...p.extraScopes]) {
+        assert(plain(item) && validPath(item.file));
+        if (p.source === "group")
+          assert(typeof item.group === "string" && item.group.trim());
+        const id = JSON.stringify([
+          item.file,
+          p.source === "group" ? item.group : "",
+        ]);
+        assert(!seen.has(id), "来源或分组重复 / Duplicate source or group");
+        seen.add(id);
+      }
+    }
     assert(p.limit == null || (Number.isInteger(p.limit) && p.limit >= 0));
   }
   assert(
@@ -236,6 +236,8 @@ function validate(s) {
         "canvas",
         "pick",
         "nest",
+        "reader",
+        "zoom",
         "routes",
       ].includes(key) &&
         Number.isInteger(i) &&
@@ -318,7 +320,7 @@ async function backup(p, s, reason) {
     throw Error("备份校验失败 / Backup verification failed");
   return file;
 }
-async function load(p) {
+async function load(p, onUpgrade) {
   const saved = (await p.loadData()) || {};
   const s = migrate(saved, p.manifest.version);
   if (
@@ -327,6 +329,7 @@ async function load(p) {
   ) {
     await backup(p, saved, "upgrade");
     await p.saveData(s);
+    onUpgrade?.(saved.lastVersion);
   }
   return s;
 }

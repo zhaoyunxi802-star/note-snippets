@@ -14,6 +14,14 @@ Halfway through a proof, you know you need a matrix but have to stop and type it
 
 Keep these snippets in an ordinary Markdown note. Its headings serve as **groups**. An **alias** is a search term you choose for a snippet or group.
 
+Each upgrade shows a one-time notification. Open **What’s new** for the changes, related settings and earlier release notes. Reopen it at the top of plugin settings, even offline.
+
+**Upgrading from 1.3.2**  Ctrl/Cmd+Shift+E and B are now optional. Existing assignments stay in place. In What’s new, choose Edit hotkey or Bind hotkey to check conflicts in Obsidian Hotkeys. With confirmation on, press Enter twice separately after selecting Delete.
+
+In Advanced → Custom search, choose Selected notes to filter notes by path. For Selected groups, search by group name, alias or hierarchy, then narrow by note or path. Check a note to select its matching groups or expand to pick individually. Select all affects only matches and other selections persist. Search includes subgroups without duplicate results.
+
+**Optional preview.** Enable Preview in Controls → Results and preview. For editable snippets, press Right twice then Enter, or choose ⋯ → Expand. Tab and Shift+Tab cycle through rendered, source and fit views. Enter inserts the original. Left or Esc goes back one layer.
+
 ## Try it in a practice note
 
 1. For manual installation, copy `main.js`, `manifest.json` and `styles.css` into your vault’s `.obsidian/plugins/note-snippets/`. Reload Obsidian and enable **Note Snippets** in Community plugins.
@@ -28,8 +36,9 @@ Keep these snippets in an ordinary Markdown note. Its headings serve as **groups
 
 - Enable Advanced → Multiple notes and type `//@`. An empty query lists the current level. Type a name, path or alias to search descendants. Enter or Right opens a folder or searches a note. Left or a breadcrumb takes you back.
 - Shift + Enter marks locations. Ctrl/Cmd + Enter searches marked locations. Choose source retains the query. All sources expands the scope.
-- After enabling binding under Advanced → Custom search → Key bindings, press Ctrl + Shift + B on an eligible snippet, type a letter or digit, and press Enter. Up and Down switch panels. Tab edits a new trigger. With the compact editor, type `;; e` for a new trigger and key or enter one key to accept the suggested trigger.
-- Ctrl + Shift + E edits a writable item. Ctrl/Cmd + Enter saves. Esc cancels. Left first exits a selected row action.
+- After enabling binding under Advanced → Custom search → Key bindings, click Bind on an eligible snippet, type a letter or digit, and press Enter. Up and Down switch panels. Tab edits a new trigger. With the compact editor, type `;; e` for a new trigger and key or enter one key to accept the suggested trigger.
+- Assign Edit and Bind in Obsidian Hotkeys if needed. Both start unassigned. The plugin no longer claims Ctrl+Shift+E/B. Esc leaves preview and restores direct selection. Composition belongs to the IME. Shift+Space inserts a literal space.
+- Click Edit on a writable item. Ctrl/Cmd + Enter saves. Esc cancels. In the action row, Esc or Left at the first action returns to results.
 
 ## Start with a search scope
 
@@ -50,7 +59,7 @@ Guided practice → Advanced covers custom search, local snippets and multiple n
 
 With suggestion binding on, click Bind beside a snippet and choose a panel and a free letter or digit. During field navigation a counter briefly shows your position, including the final exit when present.
 
-**Advanced → Custom search → Key bindings** lets you enable the Bind action (off by default) and Ctrl/Cmd + Shift + B. Existing bindings stay active. Filter by profile, text or key. Check items to unbind, or edit keys to swap or reassign. Review before applying. Notes stay unchanged.
+**Advanced → Custom search → Key bindings** lets you enable the Bind action (off by default). Existing bindings stay active. Filter by profile, text or key. Check items to unbind, or edit keys to swap or reassign. Review before applying. Notes stay unchanged.
 
 ## Narrow results to one note
 
@@ -66,9 +75,19 @@ Under Overview → Backup and transfer, export preferences or a full backup with
 
 ## Choose how each command opens
 
-Under **Controls → Visible suggestion rows**, choose Auto or 1–20 rows (default 6). Choose Scroll (default) or Pages. Use the page buttons, PageUp / PageDown or optional single-character shortcuts. When multiple pages exist, these shortcuts take priority over typing. Auto uses six items per page. Direct selection numbers restart on each page. Fixed slots keep their layout. Press Right or click ⋯ to show actions over a snippet. Left steps back and Esc closes the actions. Review and clear unused hotkeys for deleted profiles in Controls.
+Preview and manual zoom start off, even after an upgrade. The first time you enable each option, try a sample or skip it. Replay from advanced practice. Fit works independently of manual zoom and appears for display math. Equations that still overflow at 50% scroll horizontally. Use Up, Down, PgUp and PgDn to read long previews.
+
+**Preview hotkeys** are opt-in. Previous built-in Alt shortcuts are removed. In Controls → Preview hotkeys, select a button to open Obsidian Hotkeys. You can also click the keyboard icon in the preview. Search for “Note Snippets: Preview” to bind expand, fit, source, zoom out, zoom in, reset and back. Commands work only in applicable results or previews. Opening a preview directly by command returns straight to results on Esc. Assigned shortcuts are retained while disabled. Tab and Shift+Tab resume field navigation after results close.
+
+**First use.** Enabling custom search, local snippets, multiple notes or suggestion key binding for the first time opens a sample exercise. Skip or close it once to dismiss it. Existing features stay quiet after upgrades. Replay topics from advanced practice. Samples never edit your notes. Preferences only change when you apply them.
+
+Under **Controls → Visible suggestion rows**, choose Auto or 1–20 rows (default 6). Choose Scroll (default) or Pages. Use the page buttons, PageUp / PageDown or optional single-character shortcuts. Choose uncommon characters. Longer triggers, separators and selection keys take priority. The footer shows PgUp / PgDn when a custom page key is unavailable. Auto uses six items per page. Direct selection numbers restart on each page. Fixed slots keep their layout. Press Right or click ⋯ to show actions over a snippet. Use ← → to move between actions and Esc to return. Review and clear unused hotkeys for deleted profiles in Controls.
 
 Under **Controls**, clear either the search or group trigger independently. For example, leave search blank and keep `;;;` for browsing. Typing `;;` no longer opens search. Use **Search snippets** from the command palette or assign it a hotkey. Turning off character triggers pauses all typed shortcuts and keeps your saved triggers.
+
+Switching content profiles or sources keeps your keyword. The same snippet stays selected if available. Otherwise the first result is selected. Folder names stay out of content queries.
+
+In Obsidian 1.16 or later, try **formula**, **groups** or **canvas** in the command palette. Right-click a command to pin it. On mobile you can add **Search snippets** under **Settings → Interface → Editor toolbar**. Older versions still use the original command names. To capture text on Canvas, edit the card and select the text first.
 
 Click the shortcut beside a trigger to edit it in Obsidian Settings → Hotkeys. Search for Note Snippets there for all commands. Path and global searches have no default hotkey. Changing the main trigger to `--` updates stock routes to `---`, `--.` and `--@`. Blank and customized routes stay fixed.
 
@@ -93,6 +112,7 @@ Enable Custom search, Local snippets and Multiple notes independently in **Setti
 - **Profiles** combine a source, ordering and selection keys. Start from a preset and assign a trigger or bind its named command in Obsidian Settings → Hotkeys. Use the menu header to switch profiles. Longer triggers sharing a prefix take precedence.
 - **Fixed slots** let you assign a key to a specific snippet. Try the Symbols preset with a group, a `;;` trigger and A bound to `\alpha`. Type `;;a` to insert it. A missing or changed item may need reassignment. Other slots stay put. Tab toggles between selection and typing in the menu.
 - **Nested fields** let you insert a fraction inside an integral and resume the outer fields with Tab. Shift + Tab goes back. Escape cancels an open inner search first.
+- **On mobile**, add **Next placeholder or finish** and **Previous placeholder** under **Settings → Interface → Editor toolbar** in Obsidian 1.16. Advance from the denominator to the outer variable. Tap Next on the last field to finish at the end of the formula. Tap elsewhere in the note to stop without removing your text. With hints on, the native interface shows progress and the web interface adds buttons by the caret. Guided practice uses its own example keys.
 
 Back up this plugin’s `data.json` to preserve note-only content and profiles. Only successful insertions are counted. You can stop recording or clear history in settings. Removing a profile preserves the underlying snippets.
 
@@ -138,7 +158,7 @@ With Local snippets enabled, choose **Save to this canvas** from a text or Markd
 
 Edit a Canvas text card or Markdown file card to use the same triggers as in a note. In Settings → Hotkeys, search for Note Snippets and bind Search snippets or Browse snippet headings. Turn off Open suggestions when typing triggers in the plugin settings for command-only activation.
 
-For writable items, press Right then Enter to edit. Press Right twice then Enter to delete. By default the first click selects the delete action; another click or Enter confirms. Escape cancels. Settings can turn off confirmation or allow deletion from tagged notes in addition to the default note.
+Right opens actions and selects the first. Move with ← → and press Enter to run, or use ⋯. Right stops at the last action. Left at the first action or Esc returns to results. Tab and Shift+Tab still cycle. With confirmation enabled, delete needs a fresh confirmation. Changing actions cancels it. Enter opens headings. Right manages writable headings and opens read-only ones. Both keys open folders and notes in path search. For duplicates, choose the original before editing. This is separate from setting the search scope.
 
 Repeat alias/content pairs horizontally in a dictionary table. Each pair may have its own Math preview column. Empty aliases are searchable by content. Deletion affects the selected pair, and new entries fill empty groups first.
 

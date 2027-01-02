@@ -78,6 +78,11 @@ class PracticeSession {
         alias: "th",
       });
     }
+    if (id === "reader" || id === "zoom") {
+      this.settings.allowPreview = true;
+      this.settings.manualZoom = id === "zoom";
+      this.saveEntry({ alias: "demo", term: "\\frac{x^2+1}{1+x}", path: [] });
+    }
     if (id === "nest") {
       this.saveEntry({ alias: "int", term: integral, path: [] });
       this.saveEntry({ alias: "frac", term: fraction, path: [] });
@@ -185,10 +190,11 @@ class PracticeMenu extends SnippetMenu {
   onKey(e) {
     const modal = this.plugin.modal;
     if (!this.ownsKey(e)) return;
-    const key = this.selectionKey(e);
+    if (e.defaultPrevented || require("./keyboard").imeKey(e)) return;
+    const key = e.key;
     const before = this.selected;
     super.onKey(e);
-    if (e.isComposing || !e.defaultPrevented) return;
+    if (!e.defaultPrevented) return;
     if (
       this.pick &&
       key.toLowerCase() === this.keys?.next?.toLowerCase() &&
@@ -213,12 +219,15 @@ class PracticeMenu extends SnippetMenu {
       locations: this.locations,
       sort: this.profile?.sort,
       binding: modal.binding,
+      viewMode: this.detail?.mode,
+      zoomUsed: this.detail?.zoomUsed,
       moved: modal.moved,
     };
     const row = await super.accept();
     if (row && modal.menu === this) modal.evaluate({ ...action, row });
   }
   runAction(row, action) {
+    if (action === "expand") return super.runAction(row, action);
     if (action !== "promote") return;
     const modal = this.plugin.modal;
     if (!modal.task.promote) return;
@@ -294,6 +303,8 @@ class PracticeModal extends Modal {
             "Progress and applied preferences only",
           ),
     });
+    if (this.firstEnable)
+      btn(header, t("跳过演示", "Skip demo"), () => this.close());
     return el;
   }
   catalogView() {
@@ -316,6 +327,7 @@ class PracticeModal extends Modal {
         rank: t("自定义搜索", "Custom search"),
         local: t("临时素材", "Local snippets"),
         routes: t("多笔记搜索", "Multiple notes"),
+        reader: t("展开预览", "Preview"),
       }[id];
       if (group) grid.createDiv({ cls: "ns-topic-group", text: group });
       const b = btn(grid, "", () => this.start(id));

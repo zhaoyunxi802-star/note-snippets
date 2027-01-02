@@ -1,3 +1,4 @@
+const { editConflict } = require("./resolve");
 const {
   PluginSettingTab,
   Setting,
@@ -6,7 +7,7 @@ const {
   normalizePath,
 } = require("obsidian");
 const { shortcutButton, showUnused } = require("./hotkeys");
-const { enabled, toggleModule, changeBase } = require("./features");
+const { enabled, toggleModule, changeBase, guideFor } = require("./features");
 const triggerCommands = {
   trigger: "search-snippets",
   browseTrigger: "browse-snippet-headings",
@@ -63,6 +64,23 @@ class SnippetSettings extends PluginSettingTab {
       this.sourceInfo();
     if (this.page === "typing") this.keyHints();
   }
+  async setFeature(key, value) {
+    const p = this.plugin;
+    const next = ["showBind", "allowPreview", "manualZoom"].includes(key)
+      ? { ...p.settings, [key]: value }
+      : toggleModule(p.settings, key, value);
+    const lesson = guideFor(next, key, value);
+    try {
+      await p.replaceConfig(next);
+    } catch (error) {
+      new Notice(error.message);
+      this.display();
+      return;
+    }
+    if (!this.containerEl.isConnected) return;
+    this.display();
+    if (lesson) p.openPractice("advanced", lesson, true);
+  }
   async createSample() {
     if (this.creating) return;
     this.creating = true;
@@ -105,9 +123,27 @@ class SnippetSettings extends PluginSettingTab {
       input.inputEl.addEventListener("change", async () => {
         const value = input.getValue().trim();
         const error = validate(value);
-        if (error) {
-          new Notice(error);
+        if (
+          key === "aliasSeparator" &&
+          !error &&
+          editConflict(this, { ...this.plugin.settings, aliasSeparator: value })
+        ) {
           input.setValue(this.plugin.settings[key]);
+          return;
+        }
+        if (error) {
+          input.setValue(this.plugin.settings[key]);
+          if (
+            (key === "trigger" || key.endsWith("Trigger")) &&
+            editConflict(
+              this,
+              key === "trigger"
+                ? changeBase(this.plugin.settings, value)
+                : { ...this.plugin.settings, [key]: value },
+            )
+          )
+            return;
+          new Notice(error);
           return;
         }
         const normalized =
@@ -328,89 +364,8 @@ class SnippetSettings extends PluginSettingTab {
     section(el, t("打开候选", "Open suggestions"));
     this.hints = el.createDiv({ cls: "ns-hints" });
     this.keyHints();
+    require("./hotkeys").showHotkeyConflicts(p, el);
     showUnused(this, el);
-    new Setting(el)
-      .setName(t("候选浏览方式", "Browse results"))
-      .addDropdown((d) =>
-        d
-          .addOption("scroll", t("连续滚动", "Scroll"))
-          .addOption("page", t("分页", "Pages"))
-          .setValue(p.settings.paging ? "page" : "scroll")
-          .onChange(async (v) => {
-            await this.save("paging", v === "page");
-            this.display();
-          }),
-      );
-    if (p.settings.paging) {
-      for (const [k, other, title, fallback] of [
-        [
-          "pagePrev",
-          "pageNext",
-          t("上一页字符", "Previous page character"),
-          "PageUp",
-        ],
-        [
-          "pageNext",
-          "pagePrev",
-          t("下一页字符", "Next page character"),
-          "PageDown",
-        ],
-      ]) {
-        new Setting(el)
-          .setName(title)
-          .setDesc(
-            t(
-              "多页时优先用于翻页。留空仍可按 ",
-              "Reserved while multiple pages are available. Always available: ",
-            ) + fallback,
-          )
-          .addText((b) => {
-            b.setValue(p.settings[k] || "").setPlaceholder(fallback);
-            b.inputEl.addEventListener("change", async () => {
-              const v = b.inputEl.value;
-              if (
-                v &&
-                (!/^\S$/u.test(v) ||
-                  fold(v, p.settings.dualTriggers) ===
-                    fold(p.settings[other] || "", p.settings.dualTriggers) ||
-                  v === "/" ||
-                  v === p.settings.aliasSeparator ||
-                  [
-                    p.settings.browseTrigger,
-                    p.settings.hereTrigger,
-                    p.settings.locationTrigger,
-                    p.settings.vaultTrigger,
-                  ].some((x) => x && x === p.settings.trigger + v))
-              ) {
-                new Notice(
-                  t(
-                    "请填一个不与另一翻页键或搜索符号冲突的字符。",
-                    "Use one character distinct from the other page key and search delimiters.",
-                  ),
-                );
-                b.setValue(p.settings[k]);
-                return;
-              }
-              await this.save(k, v);
-            });
-          });
-      }
-    }
-    new Setting(el)
-      .setName(t("候选窗口显示行数", "Visible suggestion rows"))
-      .setDesc(
-        t(
-          "默认 6 行。分页时「自动」按每页 6 条。长内容可在页内滚动。",
-          "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews.",
-        ),
-      )
-      .addDropdown((d) => {
-        d.addOption("0", t("自动", "Auto"));
-        for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
-        d.setValue(String(p.settings.visibleRows ?? 6)).onChange((v) =>
-          this.save("visibleRows", Number(v)),
-        );
-      });
     new Setting(el)
       .setName(t("输入字符时触发", "Open suggestions when typing triggers"))
       .setDesc(
@@ -444,6 +399,11 @@ class SnippetSettings extends PluginSettingTab {
           } catch (e) {
             p.settings.dualTriggers = !enabled;
             b.setValue(!enabled);
+            if (
+              enabled &&
+              editConflict(this, { ...p.settings, dualTriggers: true })
+            )
+              return;
             new Notice(e.message);
           }
         }),
@@ -483,7 +443,6 @@ class SnippetSettings extends PluginSettingTab {
           : "",
     );
 
-    section(el, t("确认与编辑", "Insert and edit"));
     new Setting(el)
       .setName(t("候选确认键", "Accept suggestion"))
       .setDesc(
@@ -499,6 +458,202 @@ class SnippetSettings extends PluginSettingTab {
           .addOption("space", t("仅空格", "Space only"))
           .setValue(p.settings.confirmKey)
           .onChange((v) => this.save("confirmKey", v)),
+      );
+    section(el, t("候选与预览", "Results and preview"));
+    const browse = new Setting(el);
+    browse.settingEl.addClass("ns-browse-setting");
+    browse.setName(t("候选浏览方式", "Browse results")).addDropdown((d) =>
+      d
+        .addOption("scroll", t("连续滚动", "Scroll"))
+        .addOption("page", t("分页", "Pages"))
+        .setValue(p.settings.paging ? "page" : "scroll")
+        .onChange(async (v) => {
+          await this.save("paging", v === "page");
+          this.display();
+          this.pane
+            .querySelector(".ns-browse-setting select")
+            ?.focus({ preventScroll: true });
+        }),
+    );
+    new Setting(el)
+      .setName(t("候选窗口显示行数", "Visible suggestion rows"))
+      .setDesc(
+        t(
+          "默认 6 行。分页时「自动」按每页 6 条。长内容可在页内滚动。",
+          "Defaults to 6 rows. Auto uses 6 per page. Scroll within a page for tall previews.",
+        ),
+      )
+      .addDropdown((d) => {
+        d.addOption("0", t("自动", "Auto"));
+        for (let n = 1; n <= 20; n++) d.addOption(String(n), String(n));
+        d.setValue(String(p.settings.visibleRows ?? 6)).onChange((v) =>
+          this.save("visibleRows", Number(v)),
+        );
+      });
+    if (p.settings.paging) {
+      for (const [k, other, title, fallback] of [
+        [
+          "pagePrev",
+          "pageNext",
+          t("上一页字符", "Previous page character"),
+          "PageUp",
+        ],
+        [
+          "pageNext",
+          "pagePrev",
+          t("下一页字符", "Next page character"),
+          "PageDown",
+        ],
+      ]) {
+        const pageRow = new Setting(el);
+        pageRow
+          .setName(title)
+          .setDesc(
+            t(
+              "与触发符或选择按键冲突时，改用 ",
+              "If a trigger or selection key takes priority, use ",
+            ) + fallback,
+          )
+          .addText((b) => {
+            b.setValue(p.settings[k] || "").setPlaceholder(fallback);
+            pageRow.settingEl.addClass("ns-page-row");
+            const hint = pageRow.settingEl.createDiv({ cls: "ns-page-owner" });
+            const explain = () => {
+              hint.empty();
+              const owners = require("./conflicts").pageOwners(
+                p.settings,
+                b.inputEl.value,
+                t,
+              );
+              hint.hidden = !owners.length;
+              if (!owners.length) return;
+              hint.createSpan({
+                text:
+                  t(
+                    "以下操作优先，翻页可按 ",
+                    "These actions take priority. Use ",
+                  ) +
+                  fallback +
+                  " · " +
+                  owners.join(" / "),
+              });
+              button(hint, t("改翻页键", "Change page key"), () => {
+                b.inputEl.focus();
+                b.inputEl.select();
+              });
+            };
+            explain();
+            b.inputEl.addEventListener("input", explain);
+            b.inputEl.addEventListener("change", async () => {
+              const v = b.inputEl.value;
+              const norm = (x) => fold(x || "", p.settings.dualTriggers);
+              if (
+                v &&
+                (norm(v) === norm(p.settings[other]) ||
+                  norm(v) === norm(p.settings.aliasSeparator))
+              ) {
+                b.setValue(p.settings[k]);
+                explain();
+                editConflict(this, { ...p.settings, [k]: v });
+                return;
+              }
+              const owner =
+                v && norm(v) === "/" ? t("路径分隔符", "Path separator") : null;
+              if (v && (!/^\S$/u.test(v) || owner)) {
+                new Notice(
+                  owner
+                    ? title + "「" + v + "」 ↔ " + owner
+                    : t(
+                        "请填单个非空白字符。",
+                        "Enter one non-space character.",
+                      ),
+                );
+                b.setValue(p.settings[k]);
+                explain();
+                b.inputEl.focus();
+                b.inputEl.select();
+                return;
+              }
+              await this.save(k, v);
+            });
+          });
+      }
+    }
+    const box = el.createDiv({ cls: "ns-preview-options" });
+    for (const [feature, topic, title, description] of [
+      [
+        "allowPreview",
+        "reader",
+        t("展开素材", "Expand snippets"),
+        t(
+          "在操作栏选「展开」。可编辑素材按两次 → 后回车。Tab 切换渲染、源码与公式适宽。",
+          "Choose Expand from ⋯. For editable snippets press Right twice, then Enter. Tab cycles rendered, source and fit views.",
+        ),
+      ],
+      [
+        "manualZoom",
+        "zoom",
+        t("手动缩放", "Manual zoom"),
+        t(
+          "预览中显示缩小、复位和放大。自动适宽不受影响。",
+          "Show zoom out, reset and zoom in. Fit works independently.",
+        ),
+      ],
+    ]) {
+      if (feature === "manualZoom" && !p.settings.allowPreview) continue;
+      const parent =
+        feature === "manualZoom"
+          ? box.createDiv({ cls: "ns-zoom-child" })
+          : box;
+      const row = new Setting(parent)
+        .setName(title)
+        .setDesc(description)
+        .addToggle((b) =>
+          b
+            .setValue(!!p.settings[feature])
+            .onChange((v) => this.setFeature(feature, v)),
+        );
+      row.settingEl.dataset.feature = feature;
+      const practice = button(
+        parent,
+        t("练习", "Try it") + " · " + title,
+        () => p.openPractice("advanced", topic),
+        "play",
+        "ns-link",
+      );
+      practice.dataset.demo = topic;
+    }
+    const guide = el.createEl("details", { cls: "ns-details ns-preview-keys" });
+    guide.createEl("summary", { text: t("预览快捷键", "Preview hotkeys") });
+    guide.createDiv({
+      cls: "ns-help",
+      text: t(
+        "点击右侧按钮前往 Obsidian 快捷键设置。Esc 返回上一层。",
+        "Open Hotkeys with the buttons below. Esc goes back one level.",
+      ),
+    });
+    const { rowActions } = require("./keyboard");
+    const { actions, allowed } = require("./detail");
+    const availableViews = Object.entries(actions).filter(([id]) =>
+      allowed(p.settings, id),
+    );
+    guide.hidden = !p.settings.allowPreview;
+    for (const [key, labels] of availableViews)
+      shortcutButton(
+        p,
+        new Setting(guide).setName(t(...labels)),
+        "preview-" + key,
+      );
+    section(el, t("编辑与删除", "Edit and delete"));
+    const commands = Object.entries(rowActions).filter(
+      ([id]) =>
+        id !== "bind" || (enabled(p.settings, "custom") && p.settings.showBind),
+    );
+    for (const [key, labels] of commands)
+      shortcutButton(
+        p,
+        new Setting(el).setName(t(...labels)),
+        "candidate-" + key,
       );
     new Setting(el)
       .setName(t("精简编辑窗口", "Compact editor"))
@@ -517,8 +672,8 @@ class SnippetSettings extends PluginSettingTab {
       .setName(t("点击删除前确认", "Confirm snippet deletion"))
       .setDesc(
         t(
-          "首次点击选中删除，再点一次或按 Enter 确认。Esc 取消。",
-          "Press Right twice to select Delete. Enter confirms. Left or Escape returns. When enabled, a first click selects Delete and a second click or Enter confirms.",
+          "开启后，用 ← → 选中删除，按 Enter 后再按一次确认。鼠标需点两次。切换操作或按 Esc 取消。",
+          "When enabled, use ← → to select Delete, then press Enter twice or click Delete twice. Switch actions or press Esc to cancel.",
         ),
       )
       .addToggle((b) =>
@@ -531,9 +686,36 @@ class SnippetSettings extends PluginSettingTab {
     more.createEl("summary", {
       text: t("候选按键与占位符速查", "Selection keys and fields"),
     });
+    const jump = button(
+      more,
+      t("预览快捷键", "Preview hotkeys"),
+      () => {
+        guide.open = true;
+        guide.querySelector("summary").focus();
+        guide.scrollIntoView({ block: "nearest" });
+      },
+      "keyboard",
+      "ns-link",
+    );
+    const { shortcutText } = require("./hotkeys");
+    jump.hidden = guide.hidden;
+    jump.title = t("在上方修改预览快捷键", "Edit preview shortcuts above");
     for (const [label, action] of [
-      ["→  Enter", t("编辑选中的可写素材", "Edit writable item")],
-      ["→  →  Enter", t("删除选中的可写素材", "Delete writable item")],
+      ...availableViews.map(([key, labels]) => [
+        shortcutText(p, "preview-" + key),
+        t(...labels),
+      ]),
+      [
+        "← →",
+        t(
+          "→ 打开操作，左右切换。首项按 ← 或按 Esc 返回",
+          "Right opens actions. Move with ← →. Esc or Left at the first action returns.",
+        ),
+      ],
+      ["Enter", t("执行当前动作", "Run selected action")],
+      ...(p.settings.allowPreview
+        ? [["Tab / Shift+Tab", t("预览中切换视图", "Switch preview views")]]
+        : []),
       [
         "← / Alt + ↑",
         t(
@@ -541,13 +723,10 @@ class SnippetSettings extends PluginSettingTab {
           "Back to the previous search and selection",
         ),
       ],
-      [
-        "Ctrl + Shift + E",
-        t(
-          "编辑当前素材，Ctrl/⌘ + Enter 保存",
-          "Edit item. Ctrl/⌘ + Enter saves",
-        ),
-      ],
+      ...commands.map(([key, labels]) => [
+        shortcutText(p, "candidate-" + key),
+        t(...labels),
+      ]),
       [
         "Tab",
         t(
@@ -556,7 +735,7 @@ class SnippetSettings extends PluginSettingTab {
         ),
       ],
       ["Shift + Tab", t("回到上一处", "Previous field")],
-      ["Esc", t("取消当前搜索", "Cancel search")],
+      ["Esc", t("返回上一层或取消搜索", "Back to results or cancel search")],
     ]) {
       if (!label) continue;
       const line = more.createDiv({ cls: "ns-short" });
@@ -642,23 +821,9 @@ class SnippetSettings extends PluginSettingTab {
       .setName(name)
       .setDesc(desc)
       .addToggle((b) =>
-        b.setValue(enabled(p.settings, key)).onChange(async (v) => {
-          const next = toggleModule(p.settings, key, v),
-            first = v && !next.progress.offered?.[key];
-          if (first)
-            next.progress = {
-              ...next.progress,
-              offered: { ...next.progress.offered, [key]: true },
-            };
-          try {
-            await p.replaceConfig(next);
-            this.display();
-            if (first) p.openPractice("advanced", lesson);
-          } catch (e) {
-            new Notice(e.message);
-            this.display();
-          }
-        }),
+        b
+          .setValue(enabled(p.settings, key))
+          .onChange((v) => this.setFeature(key, v)),
       );
     if (!enabled(p.settings, key)) {
       button(
@@ -693,6 +858,13 @@ class SnippetSettings extends PluginSettingTab {
           );
         return require("./profile-ui").usageSettings(this, el);
       }
+      button(
+        el,
+        t("练习自定义排序", "Practice ranking"),
+        () => p.openPractice("advanced", "rank"),
+        "play",
+        "ns-link",
+      );
       return profileSettings(this, el);
     }
     if (current === "multi") {

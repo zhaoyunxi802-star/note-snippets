@@ -23,6 +23,7 @@ win.HTMLElement.prototype.scrollIntoView = function () {};
 win.Range.prototype.getClientRects = () => [];
 win.Range.prototype.getBoundingClientRect = () => new DOMRect(1, 3, 10, 14);
 win.IntersectionObserver = class {
+  unobserve() {}
   observe() {}
   disconnect() {}
 };
@@ -36,6 +37,11 @@ Module._load = function (id, ...args) {
       Keymap: {
         getModifiers: (e) => (e.altKey ? 1 : 0),
         compileModifiers: (mods) => (mods.includes("Alt") ? 1 : 0),
+      },
+      MarkdownRenderer: {
+        async render(app, body, el) {
+          el.textContent = body;
+        },
       },
       Modal: class {},
       Plugin: class {},
@@ -51,6 +57,7 @@ Module._load = function (id, ...args) {
   return orig.call(this, id, ...args);
 };
 require.extensions[".md"] = (mod, file) => (mod.exports = "");
+const { previewCommand } = require("../src/detail");
 const { SnippetMenu } = require("../src/menu");
 const Plugin = require("../src/main");
 const { indexNote } = require("../src/format");
@@ -219,6 +226,22 @@ function reset() {
   assert.equal(value(), "--int");
   assert.equal(menu.rows.length, 1500);
   assert.equal(menu.sourcePath, secondNote.path);
+  menu.select(19);
+  const filteredKey = menu.rows[menu.selected].entry.key;
+  menu.popup.querySelector(".ns-source-clear").click();
+  assert.equal(
+    menu.rows[menu.selected].entry.key,
+    filteredKey,
+    "clearing the source keeps the result",
+  );
+  menu.popup.querySelector(".ns-source-button").click();
+  await Promise.resolve();
+  assert.equal(lookup("CALCULUS").length, 1);
+  assert.equal(menu.sourceInput.getAttribute("autocapitalize"), "off");
+  assert.equal(menu.sourceInput.getAttribute("autocorrect"), "off");
+  assert.equal(menu.sourceInput.getAttribute("spellcheck"), "false");
+  press("Enter");
+  assert.equal(menu.rows[menu.selected].entry.key, filteredKey);
   key("S");
   menu.refresh();
   assert.equal(menu.rows.length, 1500);
@@ -308,6 +331,54 @@ function reset() {
       plugin.index = prior;
     }
     plugin.manifest = { id: "note-snippets" };
+    {
+      const prior = plugin.index,
+        wasQuick = s.quickOnly;
+      const shared = pack(f, "matchFirst", "first");
+      const second = pack(f, "matchSecond", "second");
+      const broad = {
+        ...index,
+        entries: [pack(secondNote, "matchNew", "new"), shared, second],
+      };
+      plugin.index = broad;
+      plugin.sources.set(f, {
+        indexed: { ...index, entries: [shared, second] },
+      });
+      s.quickOnly = true;
+      type("//match");
+      menu.select(menu.rows.findIndex((r) => r.entry === second));
+      assert.equal(menu.rows[menu.selected].entry.key, "second");
+      menu.allNotes();
+      assert.equal(value(), "//match");
+      assert.equal(
+        menu.rows[menu.selected].entry.key,
+        "second",
+        "all sources preserves entry after reorder",
+      );
+      menu.chooseSource();
+      menu.selectLocation({ location: f.path });
+      assert.equal(value(), "//match");
+      assert.equal(
+        menu.rows[menu.selected].entry.key,
+        "second",
+        "same note preserves entry",
+      );
+      menu.activate("trigger");
+      assert.equal(value(), "//match");
+      assert.equal(menu.rows[menu.selected].entry.key, "second");
+      menu.chooseSource();
+      menu.selectLocation({ location: secondNote.path });
+      assert.equal(
+        menu.selected,
+        0,
+        "do not keep a numeric index after removing a match",
+      );
+      assert.equal(menu.rows[0].entry.key, "new");
+      reset();
+      plugin.index = prior;
+      plugin.sources.set(f, { indexed: index });
+      s.quickOnly = wasQuick;
+    }
     plugin.app.hotkeyManager = { getHotkeys: () => [] };
     type("//test");
     assert(!key("ArrowDown", { altKey: true }));
@@ -420,11 +491,20 @@ function reset() {
     reset();
     type("//int");
     menu.openDialog = (action) => opened.push(action);
-    key("b", { ctrlKey: true, shiftKey: true });
-    key("e", { ctrlKey: true, shiftKey: true });
+    const { rowCommand } = require("../src/keyboard");
+    assert(!key("b", { ctrlKey: true, shiftKey: true }));
+    reset();
+    type("//int");
+    assert(!key("e", { ctrlKey: true, shiftKey: true }));
+    assert.deepEqual(opened, []);
+    reset();
+    type("//int");
+    assert(rowCommand(menu, "bind", false));
+    assert(rowCommand(menu, "edit", false));
     assert.deepEqual(opened, ["bind", "edit"]);
     s.showBind = false;
     menu.draw();
+    assert(!rowCommand(menu, "bind", true));
     assert(!key("b", { ctrlKey: true, shiftKey: true }));
     s.showBind = true;
     delete menu.openDialog;
@@ -445,7 +525,9 @@ function reset() {
     assert.equal(menu.rows.length, 2);
     assert.equal(menu.rows[0].origins.size, 2);
     assert.equal(
-      menu.items.children[0].querySelectorAll("button[data-action]").length,
+      menu.items.children[0].querySelectorAll(
+        "button[data-action]:not([data-action=origin])",
+      ).length,
       0,
     );
     menu.popup.querySelector(".ns-shared").click();
@@ -697,12 +779,90 @@ function reset() {
   key("ArrowRight");
   key("ArrowRight");
   assert.equal(menu.deleteAction.action, "delete");
+  key("ArrowRight");
+  assert.equal(menu.deleteAction.action, "delete");
+  key("ArrowLeft");
+  assert.equal(menu.deleteAction.action, "edit");
+  key("Tab");
+  assert.equal(menu.deleteAction.action, "delete");
+  assert(!menu.deleteAction.confirming);
+  key("Tab", { shiftKey: true });
+  assert.equal(menu.deleteAction.action, "edit");
   key("ArrowLeft");
   key("Escape");
   assert(!menu.deleteAction);
   assert.equal(value(), "--");
   key("Escape");
   console.log("shortcuts and actions OK");
+  Object.assign(cfg, { allowPreview: true, manualZoom: true });
+  reset();
+  type("--");
+  const sample = win.document.createElement("div");
+  sample.innerHTML =
+    "<code>Test</code><span class='math'>Test</span><p>Test Test</p>";
+  const beforeText = sample.textContent;
+  require("../src/preview").markMatch(sample, "test");
+  assert.equal(sample.textContent, beforeText);
+  assert.equal(sample.querySelectorAll(".ns-hit").length, 1);
+  assert.equal(sample.querySelector("p .ns-hit").textContent, "Test");
+  const originalRow = menu.rows[0],
+    originalItem = menu.items.firstElementChild;
+  const originalPreview = originalItem.querySelector(".note-snippet-preview");
+  assert(previewCommand(menu, "expand", false));
+  assert(menu.detail);
+  assert(menu.detail.meta.textContent.includes(originalRow.source.path));
+  assert(originalPreview.textContent.length > 0);
+  const fitButton = menu.detail.bar.querySelector('[data-mode="fit"]');
+  assert(fitButton.hidden);
+  const math = win.document.createElement("mjx-container");
+  math.setAttribute("display", "true");
+  const formula = win.document.createElement("mjx-math");
+  formula.getBoundingClientRect = () => ({ width: 600 });
+  math.append(formula);
+  Object.defineProperty(originalPreview, "clientWidth", { value: 456 });
+  originalPreview.append(math);
+  await Promise.resolve();
+  assert(!fitButton.hidden);
+  assert(previewCommand(menu, "fit", false));
+  assert.equal(originalItem.style.getPropertyValue("--ns-zoom"), "0.75");
+  previewCommand(menu, "reset", false);
+  assert.equal(originalItem.style.getPropertyValue("--ns-zoom"), "1");
+  previewCommand(menu, "source", false);
+  assert(!menu.detail.raw.hidden);
+  assert(!fitButton.hidden);
+  assert.equal(
+    menu.detail.bar
+      .querySelector('[data-mode="source"]')
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(menu.detail.raw.textContent, originalRow.body);
+  menu.detail.raw.click();
+  assert.equal(value(), "--");
+  previewCommand(menu, "smaller", false);
+  assert.equal(originalItem.style.getPropertyValue("--ns-zoom"), "0.9");
+  key("Escape");
+  assert(!menu.detail && menu.popup);
+  assert.equal(
+    menu.items.firstElementChild.querySelector(".note-snippet-preview"),
+    originalPreview,
+  );
+  originalItem.querySelector(".ns-more").click();
+  originalItem.querySelector('[data-action="expand"]').click();
+  assert(menu.detail);
+  key("ArrowDown");
+  assert(menu.detail && menu.selected === 0);
+  assert.equal(value(), "--");
+  key("Escape");
+  assert.equal(menu.deleteAction.action, "expand");
+  key("Escape");
+  previewCommand(menu, "expand", false);
+  previewCommand(menu, "source", false);
+  key("Enter");
+  assert.equal(value(), require("../src/format").expand(originalRow.body).text);
+  console.log(
+    "Detail, zoom, source, navigation, insertion and preview reuse OK",
+  );
   reset();
   Object.assign(cfg, {
     paging: true,
@@ -715,7 +875,9 @@ function reset() {
   assert.equal(menu.items.children.length, 1);
   const dualBefore = cfg.dualTriggers;
   cfg.dualTriggers = true;
-  assert(key("Process", { keyCode: 229, code: "BracketRight" }));
+  assert(!key("Process", { keyCode: 229, code: "BracketRight" }));
+  assert.equal(menu.firstRendered, 0);
+  assert(key("】"));
   assert.equal(menu.firstRendered, 1);
   assert(key("【"));
   assert.equal(menu.firstRendered, 0);
@@ -736,6 +898,13 @@ function reset() {
   key("ArrowDown");
   assert.equal(menu.firstRendered, 1);
   key("Tab");
+  previewCommand(menu, "expand", false);
+  assert(menu.detail);
+  key("PageUp");
+  assert.equal(menu.firstRendered, 1);
+  key("Escape");
+  assert.equal(menu.selected, 1);
+  assert(menu.pick);
   assert.equal(menu.directKey(menu.rows[1], 1), "1");
   assert.equal(menu.directKey(menu.rows[0], 0), "");
   key("Tab");
@@ -745,7 +914,51 @@ function reset() {
   reset();
   cfg.paging = false;
   cfg.visibleRows = 6;
-  console.log("Paging, custom keys and local selection numbers OK");
+  Object.assign(cfg, {
+    paging: true,
+    visibleRows: 1,
+    pageNext: ".",
+    pagePrev: "[",
+  });
+  type("--.");
+  assert.equal(value(), "--.", "custom route takes priority over page key");
+  assert.equal(menu.profile.id, "p2");
+  reset();
+  cfg.keys = { ...baseKeys, toggle: "x" };
+  cfg.pageNext = "x";
+  type("--");
+  key("x");
+  assert(menu.pick && menu.firstRendered === 0);
+  delete cfg.keys;
+  reset();
+  cfg.pageNext = "1";
+  type("--");
+  key("Tab");
+  assert(menu.pick);
+  assert.match(
+    menu.popup.querySelector(".ns-pages button:last-child").textContent,
+    /PgDn/,
+  );
+  key("1");
+  assert.equal(menu.from, null, "direct selection takes priority");
+  reset();
+  type("--");
+  key("1");
+  assert.equal(menu.firstRendered, 1, "page key works in search mode");
+  reset();
+  cfg.pageNext = "a";
+  cfg.visibleRows = 2;
+  type("!!");
+  assert(menu.pick && menu.rows.length > 2);
+  key("a");
+  assert.equal(menu.selected, 1, "profile next key takes priority");
+  key("PageDown");
+  assert.equal(menu.selected, 2);
+  reset();
+  Object.assign(cfg, { paging: false, visibleRows: 6, pageNext: "]" });
+  console.log(
+    "Paging, route precedence, profile keys and local selection numbers OK",
+  );
   reset();
   menu.activate("p4");
   assert.equal(value(), "");
@@ -778,6 +991,29 @@ function reset() {
   menu.switchProfile("p3");
   assert.equal(menu.profile.id, "p3");
   assert.equal(value(), "!!");
+  reset();
+  type("--fr");
+  const choice = [...menu.popup.querySelectorAll(".ns-chooser button")].find(
+    (b) => b.textContent.includes("!!"),
+  );
+  assert(choice);
+  choice.click();
+  assert.equal(value(), "!!fr", "chooser must carry the content keyword");
+  assert.equal(menu.rows[menu.selected].entry.alias, "fr");
+  menu.activate("p4");
+  assert.equal(value(), "fr", "command-only profile keeps just the keyword");
+  menu.activate("trigger");
+  assert.equal(value(), "--fr");
+  previewCommand(menu, "expand", false);
+  previewCommand(menu, "source", false);
+  assert.equal(menu.detail.raw.textContent, "\\frac{$0}{$1}");
+  key("Enter");
+  assert.equal(value(), "\\frac{}{}");
+  type("a");
+  key("Tab");
+  type("b");
+  assert.equal(value(), "\\frac{a}{b}");
+  console.log("Query, selection, source preview and placeholder insertion OK");
   reset();
   cfg.trigger = "//";
   cfg.browseTrigger = "///";
@@ -857,6 +1093,15 @@ function reset() {
   });
   menu.activate("trigger");
   const prefix132 = value();
+  cfg.pageNext = "🚀";
+  composition("compositionstart", "");
+  commit("🚀");
+  composition("compositionend", "🚀");
+  await tick();
+  assert.equal(value(), prefix132);
+  assert.equal(menu.firstRendered, 1);
+  key("PageUp");
+  cfg.pageNext = "]";
   composition("compositionstart", "");
   commit("】");
   composition("compositionend", "】");
@@ -945,9 +1190,11 @@ function reset() {
   assert.equal(document.activeElement, menu.popup);
   key("ArrowDown");
   assert.equal(menu.selected, 1);
-  assert(processKey("KeyS"));
+  assert(!processKey("KeyS"));
+  assert(key("s"));
   assert.equal(menu.selected, 2);
-  assert(processKey("KeyW", { shiftKey: true }));
+  assert(!processKey("KeyW", { shiftKey: true }));
+  assert(key("w"));
   assert.equal(menu.selected, 1);
   assert(!processKey("KeyS", { ctrlKey: true }));
   assert(!processKey("KeyS", { isComposing: true }));
@@ -984,7 +1231,9 @@ function reset() {
   key("Tab");
   const expanded = (row) => require("../src/format").expand(row.body).text;
   const expected = expanded(menu.rows[1]);
-  processKey("Digit2");
+  assert(!processKey("Digit2"));
+  assert.equal(value(), ";;");
+  key("2");
   assert.equal(value(), expected);
   assert(editor.hasFocus);
   reset();
@@ -1005,7 +1254,8 @@ function reset() {
   assert(!processKey("KeyS"));
   assert.equal(menu.selected, 0);
   key("ArrowLeft");
-  assert(processKey("KeyS"));
+  assert(!processKey("KeyS"));
+  assert(key("s"));
   assert.equal(menu.selected, 1);
   const moved = expanded(menu.rows[menu.selected]);
   key("Enter");
@@ -1076,10 +1326,19 @@ function reset() {
   };
   for (const note of [undefined, doc]) {
     openCard(board, "1", note);
+    type("--fr");
+    assert.equal(menu.owner.canvas, board);
+    assert.equal(menu.owner.note, note);
+    assert(!key("Enter", { isComposing: true }));
+    assert.equal(value(), "--fr");
+    key("Enter");
+    assert.equal(value(), "\\frac{}{}");
+    reset();
     type("!!");
     assert(menu.pickTarget && host.contains(menu.pickTarget));
     assert.equal(document.activeElement, menu.pickTarget);
-    assert(processKey("KeyA"));
+    assert(!processKey("KeyA"));
+    assert(key("a"));
     assert.equal(menu.selected, 1);
     key("Escape");
     assert(editor.hasFocus);

@@ -23,6 +23,7 @@ win.HTMLElement.prototype.scrollIntoView = function () {};
 win.Range.prototype.getClientRects = () => [];
 win.Range.prototype.getBoundingClientRect = () => new DOMRect(1, 3, 10, 14);
 win.IntersectionObserver = class {
+  unobserve() {}
   observe() {}
   disconnect() {}
 };
@@ -33,7 +34,24 @@ Module._load = function (id, ...args) {
   if (id === "@codemirror/view") return { EditorView, ViewPlugin };
   if (id === "obsidian")
     return {
-      Modal: class {},
+      MarkdownRenderer: {
+        async render(app, body, el) {
+          el.textContent = body;
+        },
+      },
+      Modal: class {
+        open() {
+          this.contentEl = document.body.createDiv();
+          this.onOpen();
+        }
+        setTitle(label) {
+          this.title = label;
+        }
+        close() {
+          this.onClose();
+          this.contentEl.remove();
+        }
+      },
       setIcon() {},
       Setting: class {
         constructor(parent) {
@@ -64,7 +82,17 @@ Module._load = function (id, ...args) {
       Plugin: class {},
       PluginSettingTab: class {},
       FuzzySuggestModal: class {},
-      Notice: class {},
+      Notice: class {
+        constructor(box) {
+          if (box?.nodeType === 11) {
+            this.box = document.body.createDiv();
+            this.box.append(box);
+          }
+        }
+        hide() {
+          this.box?.remove();
+        }
+      },
       Component: class {
         load() {}
         unload() {}
@@ -98,6 +126,7 @@ el.createSpan = function (opt) {
 el.createDiv = function (opt) {
   return this.createEl("div", opt);
 };
+const { notifyUpgrade, showUpdates } = require("../src/updates");
 const { PracticeModal } = require("../src/tutorial");
 const modal = new PracticeModal();
 modal.modalEl = document.body.createDiv();
@@ -137,7 +166,108 @@ async function fill() {
   await wait();
   assert.ok(modal.menu.rows.length, modal.task.title + " shows no results");
 }
+const { editConflict } = require("../src/resolve");
 async function run() {
+  const settings = require("../src/config").migrate(
+    {
+      trigger: "--",
+      browseTrigger: "---",
+      dualTriggers: true,
+      profiles: [{ id: "math", name: "Math", trigger: ";;" }],
+    },
+    "dev",
+  );
+  const mock = {
+    settings,
+    otherSettings: () => null,
+    replaceConfig: async (next) => {
+      mock.settings = next;
+    },
+  };
+  const tab = { plugin: mock, display() {} };
+  const conflict = () =>
+    editConflict(tab, { ...settings, browseTrigger: "；；" });
+  assert(conflict());
+  let dialog = document.querySelector(".ns-resolve");
+  assert(dialog.querySelector(".mod-cta").disabled);
+  assert(dialog.textContent.includes("Math"));
+  dialog.querySelector(".ns-update-actions button").click();
+  assert.equal(mock.settings, settings);
+  assert(conflict());
+  dialog = document.querySelector(".ns-resolve");
+  const field = dialog.querySelectorAll("input")[1];
+  field.value = "++";
+  field.oninput();
+  assert.equal(dialog.querySelectorAll('[aria-invalid="true"]').length, 0);
+  assert(!dialog.querySelector(".mod-cta").disabled);
+  await dialog.querySelector(".mod-cta").onclick();
+  assert.equal(mock.settings.browseTrigger, "；；");
+  assert.equal(mock.settings.profiles[0].trigger, "++");
+  assert.equal(settings.profiles[0].trigger, ";;");
+  console.log("Conflict modal cancellation, editing and atomic save OK");
+  const restore = [],
+    calls = [],
+    host = {
+      app: {},
+      manifest: require("../manifest.json"),
+      settings: { advanced: true },
+      register: (f) => restore.push(f),
+      settingsTab: { containerEl: document.body, show: (id) => calls.push(id) },
+      openPractice: (...args) => calls.push(args),
+    };
+  assert(!notifyUpgrade(host, host.manifest.version));
+  assert(notifyUpgrade(host, "1.3.2"));
+  document.querySelector(".ns-update-link").click();
+  assert(host.updatePreview.title.includes(host.manifest.version));
+  assert(
+    host.updatePreview.title.startsWith(
+      process.env.LAB_LANG === "en" ? "What’s new" : "更新预览",
+    ),
+  );
+  const history = [
+    ...document.querySelectorAll(".ns-updates .ns-release h4 span"),
+  ].map((n) => n.textContent);
+  assert.deepEqual(history, [
+    "1.3.2",
+    "1.3.1",
+    "1.3.0",
+    "1.2.7",
+    "1.2.3",
+    "1.2.0",
+  ]);
+  const jump = document.querySelector(".ns-history-nav select");
+  assert.equal(jump.options.length, history.length + 1);
+  jump.value = "1.2.0";
+  jump.onchange();
+  assert.equal(jump.value, "");
+  assert.equal(
+    document.querySelector(".ns-history-hit h4 span").textContent,
+    "1.2.0",
+  );
+  document.querySelector(".ns-history-nav button").click();
+  assert.equal(host.updatePreview.contentEl.scrollTop, 0);
+  assert.deepEqual(
+    [...document.querySelectorAll(".ns-update-actions [data-command]")].map(
+      (button) => button.dataset.command,
+    ),
+    ["candidate-edit", "candidate-bind"],
+  );
+  document.querySelector(".ns-update-actions button.mod-cta").click();
+  assert.equal(host.updatePreview, null);
+  showUpdates(host);
+  document.querySelector(".ns-update-actions button:last-child").click();
+  assert.deepEqual(calls, ["typing", ["advanced", "pick"]]);
+  host.settings.advanced = false;
+  showUpdates(host);
+  assert.equal(
+    document.querySelectorAll(".ns-update-actions button:not([data-command])").length,
+    1,
+  );
+  host.updatePreview.close();
+  for (const cleanup of restore) cleanup();
+  console.log(
+    "Upgrade notice, history, settings, practice and manual reopening OK",
+  );
   {
     const { BindModal } = require("../src/bind-slot");
     const { migrate } = require("../src/config");
@@ -204,10 +334,28 @@ async function run() {
       }
     }
     await fill();
+    if (i === 0) {
+      assert(!modal.menu.popup.querySelector("[data-action=expand]"));
+    }
     await key(i === 4 ? " " : "Enter");
     complete();
   }
   console.log("Basic 5 OK");
+  for (const lesson of ["reader", "zoom"]) {
+    modal.start(lesson);
+    await fill();
+    await key("ArrowRight");
+    await key("Enter");
+    assert(modal.menu.detail);
+    if (lesson === "reader") {
+      await key("Tab");
+      assert.equal(modal.menu.detail.mode, "source");
+      assert(!modal.menu.detail.controls.larger);
+    } else modal.menu.detail.controls.larger.click();
+    await key("Enter");
+    complete();
+  }
+  console.log("Preview & zoom guided exercises OK");
   modal.start("routes");
   for (let i = 0; i < 5; i++) {
     await fill();
@@ -243,7 +391,7 @@ async function run() {
     }
     console.log(id + " OK");
   }
-  assert.equal(modal.completed.size, 7);
+  assert.equal(modal.completed.size, 9);
   modal.start("slots");
   button('[data-bind="a"]').click();
   await fill();

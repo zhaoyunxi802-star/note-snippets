@@ -10,7 +10,14 @@ const {
   forget,
   relocate,
 } = require("./profiles");
-const { Plugin, getAllTags, Notice, editorInfoField } = require("obsidian");
+const {
+  Plugin,
+  Platform,
+  getAllTags,
+  Notice,
+  editorInfoField,
+  requireApiVersion,
+} = require("obsidian");
 const { ViewPlugin } = require("@codemirror/view");
 const {
   indexNote,
@@ -28,9 +35,29 @@ const { enabled } = require("./features");
 const { PracticeModal } = require("./tutorial");
 const { language, t } = require("./language");
 
+// Alternative search terms only. Keep IDs and captions stable for existing bindings.
+function searchTerms(id) {
+  if (!requireApiVersion?.("1.16.0")) return {};
+  const aliases = {
+    trigger: t(
+      ["公式", "插入素材", "片段"],
+      ["formula", "insert snippet", "LaTeX"],
+    ),
+    browseTrigger: t(["标题", "层级"], ["groups", "sections"]),
+    nsLocation: t(["文件夹", "笔记名"], ["folder", "note name"]),
+    nsVault: t(["多笔记"], ["multiple notes"]),
+    nsHere: t(["本篇", "白板"], ["current note", "canvas"]),
+    capture: t(["白板", "保存选区"], ["canvas", "capture selection"]),
+  }[id];
+  return Array.isArray(aliases) ? { aliases } : {};
+}
+
 module.exports = class NoteSnippets extends Plugin {
   async onload() {
-    this.settings = await config.load(this);
+    let previous;
+    this.settings = await config.load(this, (version) => {
+      previous = version;
+    });
     this.library = this.settings.library;
     this.pendingWrite = Promise.resolve();
     this.index = indexNote("");
@@ -50,7 +77,11 @@ module.exports = class NoteSnippets extends Plugin {
     const { vault, metadataCache, workspace } = this.app;
     this.registerEvent(
       workspace.on("active-leaf-change", () => {
-        for (const m of this.menus) if (!m.focused) m.close();
+        for (const m of this.menus)
+          if (!m.focused) {
+            if (m.mobileFields) m.cancelFields();
+            m.close();
+          }
       }),
     );
     this.registerEvent(
@@ -139,8 +170,15 @@ module.exports = class NoteSnippets extends Plugin {
         void this.persist();
       }
     });
+    let disposed = false;
+    this.register(() => {
+      disposed = true;
+      this.updatePreview?.close();
+    });
     workspace.onLayoutReady(() => {
+      if (disposed) return;
       void this.reloadIndex();
+      if (require("./updates").notifyUpgrade(this, previous)) return;
       const state = this.settings.progress;
       if (!state.offered && !state.basicDone && !state.dismissed) {
         state.offered = true;
@@ -166,8 +204,37 @@ module.exports = class NoteSnippets extends Plugin {
         this.register(() => msg.hide());
       }
     });
+    require("./detail").registerPreviews(this);
+    require("./keyboard").registerRowActions(this, t);
     this.commandsAdded = new Map();
     this.bindCommands();
+    if (Platform?.isMobile) {
+      for (const [id, name, icon, back] of [
+        [
+          "next-field",
+          t("下一处占位符或完成", "Next placeholder or finish"),
+          "arrow-right-to-line",
+          false,
+        ],
+        [
+          "previous-field",
+          t("上一处占位符", "Previous placeholder"),
+          "arrow-left-to-line",
+          true,
+        ],
+      ]) {
+        this.addCommand({
+          id,
+          name,
+          icon,
+          checkCallback: (checking) => {
+            const menu = this.currentMenu(false);
+            if (!menu?.canStepField(back)) return false;
+            return checking || menu.stepField(back, true);
+          },
+        });
+      }
+    }
     this.addCommand({
       id: "open-snippet-manager",
       name: t("打开素材管理器", "Open snippet manager"),
@@ -187,11 +254,12 @@ module.exports = class NoteSnippets extends Plugin {
     });
     this.addCommand({
       id: "capture-local",
+      ...searchTerms("capture"),
       name: t("收录选区为临时素材", "Save selection as a local snippet"),
       checkCallback: (checking) => {
         if (!enabled(this.settings, "local")) return false;
         const menu = this.currentMenu(true);
-        if (!menu) return false;
+        if (!menu || require("./keyboard").composing(menu)) return false;
         const owner = this.editorFile(menu.view);
         if (!owner) return false;
         if (!checking) {
@@ -245,10 +313,19 @@ module.exports = class NoteSnippets extends Plugin {
       this.addCommand({
         id,
         name: t(zh, en),
+        ...searchTerms(key),
         checkCallback: (checking) => {
           if (!this.commandsAdded.has(id)) return false;
-          if (checking) return true;
           const menu = this.currentMenu(false);
+          const { context, composing, formFocused } = require("./keyboard");
+          if (
+            menu &&
+            (composing(menu) ||
+              formFocused(menu) ||
+              !["editor", "results"].includes(context(menu)))
+          )
+            return false;
+          if (checking) return true;
           if (menu) menu.activate(key);
           else
             new Notice(
@@ -458,7 +535,7 @@ module.exports = class NoteSnippets extends Plugin {
     await this.changeLocal(row.source, e, null);
   }
 
-  openPractice(track = "basic", topic) {
+  openPractice(track = "basic", topic, firstEnable = false) {
     this.practice?.close();
     this.practice = new PracticeModal(this.app);
     this.practice.hostPlugin = this;
@@ -467,6 +544,7 @@ module.exports = class NoteSnippets extends Plugin {
       : "";
     this.practice.startTrack = track;
     this.practice.startTopic = topic;
+    this.practice.firstEnable = firstEnable;
     this.practice.afterClose = () => {
       this.practice = null;
       if (this.settingsTab?.containerEl?.isConnected)
